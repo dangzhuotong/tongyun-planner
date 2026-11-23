@@ -2,6 +2,8 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import type { CustomizationConfig } from "../../types";
 import { storage } from "../../utils/unifiedStorage";
 import { builtinPlugins } from "../builtins";
+import { extraPlugins } from "tongyun-extra-plugins";
+import { createDesktopLoopbackTransport } from "./desktopLoopback";
 import { PluginHost } from "./registry";
 import { PLUGIN_STATE_KEY, type KeyValueStore, type PluginBridges } from "./types";
 
@@ -51,7 +53,8 @@ export function PluginHostProvider({
 }: PluginBridges & { children: ReactNode; config: CustomizationConfig }) {
   const [host] = useState(() => {
     const created = new PluginHost(browserStore());
-    created.load(builtinPlugins);
+    created.setLoopbackTransport(createDesktopLoopbackTransport());
+    created.load([...builtinPlugins, ...extraPlugins]);
     return created;
   });
   const [revision, setRevision] = useState(0);
