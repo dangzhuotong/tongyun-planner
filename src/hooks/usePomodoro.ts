@@ -4,7 +4,8 @@ import { useSync } from "./useSync";
 import { audioEngine } from "../utils/audioEngine";
 import {
   nextNoiseStartSignal,
-  resolveAutoNoiseTarget,
+  planFocusAutoplay,
+  selectedExternalLinkId,
   shouldEmitExternalPlaySignal,
 } from "../utils/noisePolicy";
 import {
@@ -132,6 +133,40 @@ export function usePomodoro() {
   /** Manual mute wins over auto-noise and micro-break resume until the user presses play. */
   const noiseManuallyStoppedRef = useRef(false);
 
+  const readNoiseSelection = () => {
+    const links = loadCustomNoiseLinks();
+    return {
+      noiseSource: loadNoiseSource(),
+      linkIds: links.map((link) => link.id),
+      selectedLinkId: loadCustomNoiseActiveId(),
+    };
+  };
+
+  const beginExternalNoise = useCallback(
+    (preferredId?: string | null, echo = true) => {
+      const linkId = selectedExternalLinkId(
+        loadCustomNoiseLinks().map((link) => link.id),
+        preferredId ?? loadCustomNoiseActiveId(),
+      );
+      noiseManuallyStoppedRef.current = false;
+      setNoiseSourceState("external");
+      saveNoiseSource("external");
+      if (linkId) {
+        setActiveCustomNoiseIdState(linkId);
+        saveCustomNoiseActiveId(linkId);
+      }
+      audioEngine.stopNoise();
+      setIsPlayingNoise(false);
+      const shouldSignal = shouldEmitExternalPlaySignal({
+        echo,
+        alreadyPlayingExternal: isPlayingExternalNoise,
+      });
+      setIsPlayingExternalNoise(true);
+      if (shouldSignal) setExternalPlaySignal((signal) => signal + 1);
+    },
+    [isPlayingExternalNoise],
+  );
+
   const syncPomodoro = useCallback(
     (
       active: boolean,
@@ -204,22 +239,22 @@ export function usePomodoro() {
       // 在用户手势上下文中预热并激活 AudioContext，确保后续微休息在无手势定时器下 100% 能够发声
       void audioEngine.ensureAudioContext();
 
-      const target = resolveAutoNoiseTarget({
+      const selection = readNoiseSelection();
+      const plan = planFocusAutoplay({
         autoNoiseEnabled,
         active: true,
         isBreak: false,
         manuallyStopped: noiseManuallyStoppedRef.current,
-        noiseSource,
-        hasCustomNoiseLink: Boolean(loadCustomNoiseLinks().length),
+        noiseSource: selection.noiseSource,
+        linkIds: selection.linkIds,
+        selectedLinkId: selection.selectedLinkId,
+        whenIdle: "leave",
       });
-      if (target === "external") {
-        audioEngine.stopNoise();
-        setIsPlayingNoise(false);
-        setIsPlayingExternalNoise(true);
-        setExternalPlaySignal((s) => s + 1);
-      } else if (target === "internal") {
+      if (plan.mode === "external") {
+        beginExternalNoise(plan.linkId, true);
+      } else if (plan.mode === "internal") {
         setIsPlayingExternalNoise(false);
-        setExternalStopSignal((s) => s + 1);
+        setExternalStopSignal((signal) => signal + 1);
         audioEngine.startNoise(selectedNoiseType, noiseVolume);
         setIsPlayingNoise(true);
       }
@@ -232,7 +267,7 @@ export function usePomodoro() {
       autoNoiseEnabled,
       selectedNoiseType,
       noiseVolume,
-      noiseSource,
+      beginExternalNoise,
     ],
   );
 
@@ -253,26 +288,9 @@ export function usePomodoro() {
 
   const startExternalNoise = useCallback(
     (id?: string, options?: { echo?: boolean }) => {
-      noiseManuallyStoppedRef.current = false;
-      setNoiseSourceState("external");
-      saveNoiseSource("external");
-      if (id) {
-        setActiveCustomNoiseIdState(id);
-        saveCustomNoiseActiveId(id);
-      }
-      audioEngine.stopNoise();
-      setIsPlayingNoise(false);
-      setIsPlayingExternalNoise(true);
-      if (
-        shouldEmitExternalPlaySignal({
-          echo: options?.echo !== false,
-          alreadyPlayingExternal: isPlayingExternalNoise,
-        })
-      ) {
-        setExternalPlaySignal((s) => s + 1);
-      }
+      beginExternalNoise(id, options?.echo !== false);
     },
-    [isPlayingExternalNoise],
+    [beginExternalNoise],
   );
 
   const stopNoise = useCallback((reason: "manual" | "auto" = "manual") => {
@@ -298,39 +316,34 @@ export function usePomodoro() {
         }
         return;
       }
-      const target = resolveAutoNoiseTarget({
+      const selection = readNoiseSelection();
+      const plan = planFocusAutoplay({
         autoNoiseEnabled,
         active,
         isBreak,
         manuallyStopped: noiseManuallyStoppedRef.current,
-        noiseSource,
-        hasCustomNoiseLink: Boolean(loadCustomNoiseLinks().length),
+        noiseSource: selection.noiseSource,
+        linkIds: selection.linkIds,
+        selectedLinkId: selection.selectedLinkId,
+        whenIdle: "stop",
       });
-      if (target === "external") {
-        audioEngine.stopNoise();
-        setIsPlayingNoise(false);
-        if (
-          shouldEmitExternalPlaySignal({
-            echo: true,
-            alreadyPlayingExternal: isPlayingExternalNoise,
-          })
-        ) {
-          setIsPlayingExternalNoise(true);
-          setExternalPlaySignal((s) => s + 1);
-        }
+      if (plan.mode === "external") {
+        beginExternalNoise(plan.linkId, true);
         return;
       }
-      if (target === "internal") {
+      if (plan.mode === "internal") {
         setIsPlayingExternalNoise(false);
-        setExternalStopSignal((s) => s + 1);
+        setExternalStopSignal((signal) => signal + 1);
         audioEngine.startNoise(selectedNoiseType, noiseVolume);
         setIsPlayingNoise(true);
         return;
       }
-      audioEngine.stopNoise();
-      setIsPlayingNoise(false);
-      setIsPlayingExternalNoise(false);
-      setExternalStopSignal((s) => s + 1);
+      if (plan.mode === "stop") {
+        audioEngine.stopNoise();
+        setIsPlayingNoise(false);
+        setIsPlayingExternalNoise(false);
+        setExternalStopSignal((signal) => signal + 1);
+      }
     },
     [
       autoNoiseEnabled,
@@ -338,7 +351,7 @@ export function usePomodoro() {
       noiseVolume,
       isPlayingNoise,
       isPlayingExternalNoise,
-      noiseSource,
+      beginExternalNoise,
     ],
   );
 

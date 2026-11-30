@@ -79,3 +79,52 @@ export function shouldEmitExternalPlaySignal(input: {
 }): boolean {
   return input.echo && !input.alreadyPlayingExternal;
 }
+
+/** 优先用用户点过的那一条；它已不在列表里时用第一条。没有链接则没有外部音源。 */
+export function selectedExternalLinkId(
+  linkIds: readonly string[],
+  preferred: string | null | undefined,
+): string | null {
+  if (preferred && linkIds.includes(preferred)) return preferred;
+  return linkIds[0] ?? null;
+}
+
+export type FocusNoisePlan =
+  | { mode: "leave" }
+  | { mode: "stop" }
+  | { mode: "internal" }
+  | { mode: "external"; linkId: string };
+
+/**
+ * 专注自动播放的下一步。
+ * 当前音源是外部且还有链接时，播放选中的那一条，而不是内置默认褐噪。
+ * whenIdle 为 leave 时（从任务开始专注）条件不满足就保持现状；
+ * 为 stop 时（侧栏开始/暂停）则停掉正在播的声音。
+ */
+export function planFocusAutoplay(input: {
+  autoNoiseEnabled: boolean;
+  active: boolean;
+  isBreak: boolean;
+  manuallyStopped: boolean;
+  noiseSource: "internal" | "external";
+  linkIds: readonly string[];
+  selectedLinkId: string | null;
+  whenIdle: "leave" | "stop";
+}): FocusNoisePlan {
+  const idle: FocusNoisePlan = input.whenIdle === "leave" ? { mode: "leave" } : { mode: "stop" };
+  if (!input.active || input.isBreak) return idle;
+  const target = resolveAutoNoiseTarget({
+    autoNoiseEnabled: input.autoNoiseEnabled,
+    active: input.active,
+    isBreak: input.isBreak,
+    manuallyStopped: input.manuallyStopped,
+    noiseSource: input.noiseSource,
+    hasCustomNoiseLink: input.linkIds.length > 0,
+  });
+  if (target === "none") return idle;
+  if (target === "external") {
+    const linkId = selectedExternalLinkId(input.linkIds, input.selectedLinkId);
+    if (linkId) return { mode: "external", linkId };
+  }
+  return { mode: "internal" };
+}

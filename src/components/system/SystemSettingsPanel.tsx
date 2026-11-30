@@ -10,6 +10,11 @@ import {
 } from "lucide-react";
 import type { CustomizationConfig, AlertSoundType, Locale } from "../../types";
 import { NOISE_DEFINITIONS, getVisibleNoises, setVisibleNoises } from "../../constants";
+import {
+  NOISE_VISIBILITY_INPUT_CLASS,
+  NOISE_VISIBILITY_LABEL_CLASS,
+  preventNoiseCheckboxFocusScroll,
+} from "../../utils/noiseSettingsScroll";
 import { audioEngine } from "../../utils/audioEngine";
 import { CustomSelect } from "../CustomSelect";
 import { useTranslation } from "../../i18n/LanguageContext";
@@ -722,7 +727,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                 >
                   <span className="text-[9px]">▶</span>
                 </button>
-                <label className="relative flex items-center gap-1.5 flex-grow cursor-pointer select-none">
+                <label
+                  className={NOISE_VISIBILITY_LABEL_CLASS}
+                  onMouseDown={preventNoiseCheckboxFocusScroll}
+                >
                   <input
                     type="checkbox"
                     checked={checked}
@@ -733,7 +741,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       setVisibleNoises(next);
                       setVisibleNoisesState(next);
                     }}
-                    className="sr-only"
+                    className={NOISE_VISIBILITY_INPUT_CLASS}
                   />
                   <span
                     className={`w-2 h-2 rounded-full flex-shrink-0 ${checked ? "bg-[#4D7C5D]" : "bg-slate-200 dark:bg-slate-700"}`}

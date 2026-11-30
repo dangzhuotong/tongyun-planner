@@ -756,6 +756,22 @@ fn external_player_url_allowed(raw: &str) -> bool {
     }
 }
 
+fn clamp_unit_volume(volume: f64) -> f64 {
+    if !volume.is_finite() {
+        return 0.0;
+    }
+    volume.clamp(0.0, 1.0)
+}
+
+/// 主界面音量滑块写进独立窗口。脚本只替换两个数字，避免把其它文本送进播放页。
+fn external_player_volume_script(volume: f64) -> String {
+    let level = clamp_unit_volume(volume);
+    let percent = (level * 100.0).round() as i32;
+    include_str!("../../src/utils/externalPlayerVolume.js")
+        .replace("__LEVEL__", &format!("{level:.6}"))
+        .replace("__PERCENT__", &percent.to_string())
+}
+
 fn destroy_external_player(app: &AppHandle) {
     let Some(window) = app.get_webview_window(EXTERNAL_PLAYER_LABEL) else {
         return;
@@ -863,6 +879,16 @@ fn set_external_player(app: AppHandle, url: Option<String>) -> Result<(), String
     Ok(())
 }
 
+#[tauri::command]
+fn set_external_player_volume(app: AppHandle, volume: f64) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(EXTERNAL_PLAYER_LABEL) else {
+        return Ok(());
+    };
+    window
+        .eval(external_player_volume_script(volume))
+        .map_err(|error| error.to_string())
+}
+
 fn planner_context() -> tauri::Context<tauri::Wry> {
     let context = tauri::generate_context!();
     #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -931,6 +957,7 @@ pub fn run() {
             app_quit_ready,
             read_pipeline_home_files,
             set_external_player,
+            set_external_player_volume,
             append_diagnostic_log,
             export_diagnostic_log,
             agent_api::agent_api_finish,
@@ -1141,5 +1168,28 @@ mod tests {
         assert!(!external_player_url_allowed(
             "https://user:pass@www.youtube.com/embed/dQw4w9WgXcQ"
         ));
+    }
+
+    #[test]
+    fn external_player_volume_script_clamps_to_a_number() {
+        let mid = external_player_volume_script(0.25);
+        assert!(mid.contains("0.250000"));
+        assert!(mid.contains("var pct = 25"));
+        assert!(mid.contains("video,audio"));
+        assert!(mid.contains(".html5-video-player"));
+        assert!(!mid.contains("__LEVEL__"));
+        assert!(!mid.contains("__PERCENT__"));
+        assert!(!mid.contains("http"));
+
+        let silent = external_player_volume_script(-2.0);
+        assert!(silent.contains("0.000000"));
+        assert!(silent.contains("var pct = 0"));
+
+        let full = external_player_volume_script(4.0);
+        assert!(full.contains("1.000000"));
+        assert!(full.contains("var pct = 100"));
+
+        let nan = external_player_volume_script(f64::NAN);
+        assert!(nan.contains("0.000000"));
     }
 }

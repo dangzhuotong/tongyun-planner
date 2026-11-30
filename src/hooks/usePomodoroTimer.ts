@@ -14,7 +14,12 @@ import {
   getRandomMicroBreakTheme,
   type MicroBreakContent,
 } from "../utils/microBreak";
-import { shouldResumeNoiseAfterMicroBreak } from "../utils/noisePolicy";
+import { shouldResumeNoiseAfterMicroBreak, selectedExternalLinkId } from "../utils/noisePolicy";
+import {
+  loadCustomNoiseActiveId,
+  loadCustomNoiseLinks,
+  loadNoiseSource,
+} from "../utils/customNoise";
 import { notifyMicroBreak } from "../utils/appNotice";
 
 export interface MicroBreakSession {
@@ -235,8 +240,10 @@ export function usePomodoroTimer({
                 manuallyStopped: pomodoroHook.isNoiseManuallyStopped(),
               })
             ) {
-              if (psNow.noiseSource === "external") {
-                pomodoroHook.startExternalNoise();
+              const linkIds = loadCustomNoiseLinks().map((link) => link.id);
+              const linkId = selectedExternalLinkId(linkIds, loadCustomNoiseActiveId());
+              if (loadNoiseSource() === "external" && linkId) {
+                pomodoroHook.startExternalNoise(linkId);
               } else {
                 pomodoroHook.startNoise(psNow.selectedNoiseType, psNow.noiseVolume);
               }
