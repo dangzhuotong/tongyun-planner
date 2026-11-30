@@ -268,7 +268,12 @@ function AppBody() {
   useEffect(() => {
     document.title = t.app.title;
     try {
-      getCurrentWebviewWindow().setTitle(t.app.title);
+      // setTitle returns a promise. A synchronous try/catch does not see the ACL rejection.
+      void getCurrentWebviewWindow()
+        .setTitle(t.app.title)
+        .catch(() => {
+          /* 非 Tauri 环境或窗口未授权时忽略 */
+        });
     } catch {
       /* 非 Tauri 环境忽略 */
     }

@@ -338,7 +338,15 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   }, [undoToast]);
 
   useEffect(() => {
-    getCurrentWebviewWindow().setTitle(t.app.title);
+    try {
+      void getCurrentWebviewWindow()
+        .setTitle(t.app.title)
+        .catch(() => {
+          /* 非 Tauri 环境或窗口未授权时忽略 */
+        });
+    } catch {
+      /* 非 Tauri 环境忽略 */
+    }
   }, [t.app.title]);
 
   const urgentTasks = useMemo(
