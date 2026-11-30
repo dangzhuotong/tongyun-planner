@@ -18,9 +18,10 @@ describe("external player shell", () => {
 
   it("主窗口和挂件允许设置标题，外部小窗标题栏单独授权", () => {
     const defaults = JSON.parse(defaultsRaw) as { permissions: string[]; windows: string[] };
-    const player = JSON.parse(playerRaw) as { windows: string[] };
+    const player = JSON.parse(playerRaw) as { windows?: string[]; webviews?: string[] };
     expect(defaults.permissions).toContain("core:window:allow-set-title");
     expect(defaults.windows).toEqual(expect.arrayContaining(["main", "widget"]));
-    expect(player.windows).toEqual(["external-player-shell"]);
+    expect(player.webviews).toEqual(["external-player-shell"]);
+    expect(player.windows ?? []).toEqual([]);
   });
 });

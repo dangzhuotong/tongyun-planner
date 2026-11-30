@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "external-player",
   "description": "标题栏关闭按钮所在的外部白噪音小窗，不加载主界面",
-  "windows": ["external-player-shell"],
+  "webviews": ["external-player-shell"],
   "permissions": [
     "core:default",
     "core:event:default",

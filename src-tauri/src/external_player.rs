@@ -4,8 +4,9 @@
 //! 系统界面线程：页面白屏或还在跳转时，如果在这条线程上同步 `destroy()`，
 //! WebView2 的 `Close()` 会一直不返回，右上角关闭、主窗口和桌面挂件就一起失去响应。
 //!
-//! 关闭顺序因此固定为：先结束隔离目录里的网页进程，再隐藏，再销毁窗口。
-//! 关闭请求从当前这次系统事件里挪到下一轮界面线程，避免在 `CloseRequested` 里同步销毁。
+//! 关闭顺序因此固定为：先在界面线程之外结束隔离目录里的网页进程，并确认它已经退出，
+//! 再回到界面线程隐藏，最后才销毁窗口。进程还在时只隐藏、不销毁，避免 `Close()`
+//! 停在界面线程上，把主窗口和挂件一起卡住。结束进程本身也不放在界面线程上。
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -29,9 +30,12 @@ static PLAYER_DATA_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static SILENT_PLAYER_GENS: Mutex<Option<std::collections::HashSet<u64>>> = Mutex::new(None);
 static PLAYER_GEN: AtomicU64 = AtomicU64::new(0);
 static APPLY_TICKET: AtomicU64 = AtomicU64::new(0);
+static RELEASE_TOKEN: AtomicU64 = AtomicU64::new(0);
 static PLAYER_OPEN: AtomicBool = AtomicBool::new(false);
 static PLAYER_READY: AtomicBool = AtomicBool::new(false);
 static SUPPRESS_CLOSE: AtomicBool = AtomicBool::new(false);
+static CLOSE_NOTIFIED: AtomicBool = AtomicBool::new(false);
+static PENDING_URL: Mutex<Option<String>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlayerPlan {
@@ -71,6 +75,36 @@ pub(crate) fn release_steps(reason: ReleaseReason) -> &'static [ReleaseStep] {
             ReleaseStep::Destroy,
         ],
     }
+}
+
+/// 结束进程在界面线程之外做完。回到界面线程后：隔离进程已经退出才销毁。
+/// 还没退出时只隐藏，避免 `destroy()` 停住整条界面线程。
+pub(crate) fn ui_steps_after_kill(
+    reason: ReleaseReason,
+    isolated_clear: bool,
+) -> &'static [ReleaseStep] {
+    if !isolated_clear {
+        return &[ReleaseStep::Hide];
+    }
+    match reason {
+        ReleaseReason::User => &[ReleaseStep::Hide, ReleaseStep::Destroy],
+        ReleaseReason::Replace => &[
+            ReleaseStep::Hide,
+            ReleaseStep::MarkSilent,
+            ReleaseStep::Destroy,
+        ],
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IsolateSweep {
+    #[allow(dead_code)]
+    pub matched: usize,
+    pub remaining: usize,
+}
+
+pub(crate) fn isolated_destroy_is_safe(sweep: IsolateSweep) -> bool {
+    sweep.remaining == 0
 }
 
 pub(crate) fn plan_player_update(
@@ -192,6 +226,27 @@ pub(crate) fn player_pids_from_commands(
         .collect()
 }
 
+pub(crate) fn player_pids_from_details(
+    own_pid: u32,
+    data_dir: &str,
+    processes: &[(u32, &str, &str)],
+) -> Vec<u32> {
+    let commands: Vec<(u32, &str)> = processes
+        .iter()
+        .map(|(pid, command, _)| (*pid, *command))
+        .collect();
+    let mut pids = player_pids_from_commands(own_pid, data_dir, &commands);
+    for (pid, _command, extra) in processes {
+        if *pid == 0 || *pid == own_pid || extra.is_empty() || pids.contains(pid) {
+            continue;
+        }
+        if command_uses_player_dir(extra, data_dir) {
+            pids.push(*pid);
+        }
+    }
+    pids
+}
+
 trait PlayerRelease {
     fn terminate(&mut self);
     fn hide(&mut self);
@@ -199,6 +254,7 @@ trait PlayerRelease {
     fn destroy(&mut self);
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn perform_release(reason: ReleaseReason, host: &mut impl PlayerRelease) {
     for step in release_steps(reason) {
         match step {
@@ -216,6 +272,7 @@ struct TauriHost<'a> {
 }
 
 impl PlayerRelease for TauriHost<'_> {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn terminate(&mut self) {
         terminate_isolated_processes();
     }
@@ -243,8 +300,10 @@ impl PlayerRelease for TauriHost<'_> {
             let _ = window.destroy();
         }
         SUPPRESS_CLOSE.store(false, Ordering::SeqCst);
-        PLAYER_OPEN.store(false, Ordering::SeqCst);
-        PLAYER_READY.store(false, Ordering::SeqCst);
+        if self.app.get_window(LABEL).is_none() {
+            PLAYER_OPEN.store(false, Ordering::SeqCst);
+            PLAYER_READY.store(false, Ordering::SeqCst);
+        }
     }
 }
 
@@ -265,24 +324,191 @@ fn store_url(url: Option<String>) {
     }
 }
 
+fn store_pending(url: Option<String>) {
+    if let Ok(mut guard) = PENDING_URL.lock() {
+        *guard = url;
+    }
+}
+
+fn take_pending() -> Option<String> {
+    PENDING_URL.lock().ok().and_then(|mut guard| guard.take())
+}
+
+fn next_release_token() -> u64 {
+    RELEASE_TOKEN
+        .fetch_add(1, Ordering::SeqCst)
+        .saturating_add(1)
+}
+
+fn release_is_current(token: u64, generation: u64) -> bool {
+    token != 0
+        && RELEASE_TOKEN.load(Ordering::SeqCst) == token
+        && PLAYER_GEN.load(Ordering::SeqCst) == generation
+}
+
+fn note_hidden_without_destroy(app: &AppHandle, generation: u64) {
+    if generation != 0 {
+        if let Ok(mut guard) = SILENT_PLAYER_GENS.lock() {
+            guard
+                .get_or_insert_with(std::collections::HashSet::new)
+                .insert(generation);
+        }
+    }
+    store_url(None);
+    // 主窗口收到一次即可。重复关闭不能再发，否则前端会把「关掉」再送回来。
+    if CLOSE_NOTIFIED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = app.emit_to("main", "external-player-closed", ());
+}
+
+fn finish_release_on_ui(
+    app: &AppHandle,
+    generation: u64,
+    reason: ReleaseReason,
+    isolated_clear: bool,
+) -> bool {
+    if isolated_clear {
+        let full = release_steps(reason);
+        debug_assert_eq!(full.first().copied(), Some(ReleaseStep::Terminate));
+        debug_assert_eq!(&full[1..], ui_steps_after_kill(reason, true));
+    }
+    let mut host = TauriHost { app, generation };
+    for step in ui_steps_after_kill(reason, isolated_clear) {
+        match step {
+            ReleaseStep::Terminate => {}
+            ReleaseStep::Hide => host.hide(),
+            ReleaseStep::MarkSilent => host.mark_silent(),
+            ReleaseStep::Destroy => host.destroy(),
+        }
+    }
+    isolated_clear
+}
+
+fn spawn_release(
+    app: AppHandle,
+    generation: u64,
+    reason: ReleaseReason,
+    token: u64,
+    after: impl FnOnce(&AppHandle, bool) + Send + 'static,
+) {
+    thread::spawn(move || {
+        let clear = isolated_destroy_is_safe(sweep_isolated_processes());
+        let app_for_ui = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if !release_is_current(token, generation) {
+                return;
+            }
+            let destroyed = finish_release_on_ui(&app_for_ui, generation, reason, clear);
+            after(&app_for_ui, destroyed);
+        });
+        if !clear {
+            retry_destroy(app, generation, reason, token);
+        }
+    });
+}
+
+fn retry_destroy(app: AppHandle, generation: u64, reason: ReleaseReason, token: u64) {
+    thread::spawn(move || {
+        for _ in 0..16 {
+            thread::sleep(Duration::from_millis(400));
+            if !release_is_current(token, generation) {
+                return;
+            }
+            if !isolated_destroy_is_safe(sweep_isolated_processes()) {
+                continue;
+            }
+            let app_for_ui = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if !release_is_current(token, generation) {
+                    return;
+                }
+                let _ = finish_release_on_ui(&app_for_ui, generation, reason, true);
+                if reason == ReleaseReason::Replace {
+                    open_pending(&app_for_ui);
+                }
+            });
+            return;
+        }
+        let app_for_ui = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if !release_is_current(token, generation) {
+                return;
+            }
+            let _ = crate::diagnostic::append_log(
+                &app_for_ui,
+                "external player stayed hidden; isolated webview process was still alive",
+            );
+            if reason == ReleaseReason::Replace {
+                store_pending(None);
+                note_hidden_without_destroy(&app_for_ui, generation);
+            }
+        });
+    });
+}
+
+fn open_pending(app: &AppHandle) {
+    let Some(url) = take_pending() else {
+        return;
+    };
+    match open_player(app, &url) {
+        Ok(()) => store_url(Some(url)),
+        Err(error) => {
+            let _ = crate::diagnostic::append_log(app, &format!("external player {error}"));
+        }
+    }
+}
+
+fn schedule_failed_open(app: &AppHandle, generation: u64) {
+    let token = next_release_token();
+    spawn_release(
+        app.clone(),
+        generation,
+        ReleaseReason::User,
+        token,
+        move |app, destroyed| {
+            if !release_is_current(token, generation) {
+                return;
+            }
+            store_url(None);
+            if !destroyed {
+                note_hidden_without_destroy(app, generation);
+            }
+        },
+    );
+}
+
 pub(crate) fn request_user_close(app: &AppHandle) {
-    if SUPPRESS_CLOSE.load(Ordering::SeqCst) || !PLAYER_OPEN.load(Ordering::SeqCst) {
+    if SUPPRESS_CLOSE.load(Ordering::SeqCst) {
         return;
     }
     let generation = PLAYER_GEN.load(Ordering::SeqCst);
     if generation == 0 {
         return;
     }
+    if !PLAYER_OPEN.load(Ordering::SeqCst) && app.get_window(LABEL).is_none() {
+        return;
+    }
     // 让已经排队、但还没执行的打开请求失效，避免关掉之后又被旧任务拉起来。
     let _ = APPLY_TICKET.fetch_add(1, Ordering::SeqCst);
-    defer_to_main(app.clone(), move |app| {
-        if SUPPRESS_CLOSE.load(Ordering::SeqCst) || PLAYER_GEN.load(Ordering::SeqCst) != generation
-        {
-            return;
-        }
-        perform_release(ReleaseReason::User, &mut TauriHost { app, generation });
-        store_url(None);
-    });
+    store_pending(None);
+    let token = next_release_token();
+    let app = app.clone();
+    spawn_release(
+        app,
+        generation,
+        ReleaseReason::User,
+        token,
+        move |app, destroyed| {
+            if !release_is_current(token, generation) {
+                return;
+            }
+            store_url(None);
+            if !destroyed {
+                note_hidden_without_destroy(app, generation);
+            }
+        },
+    );
 }
 
 #[tauri::command]
@@ -324,26 +550,58 @@ fn apply_player(app: &AppHandle, desired: Option<String>) -> Result<(), String> 
             Ok(())
         }
         PlayerPlan::Replace => {
-            if alive {
-                let generation = PLAYER_GEN.load(Ordering::SeqCst);
-                let reason = if desired.is_none() {
-                    ReleaseReason::User
+            let ticket = APPLY_TICKET.load(Ordering::SeqCst);
+            if !alive {
+                store_url(None);
+                if let Some(url) = desired {
+                    open_player(app, &url)?;
+                    store_url(Some(url));
+                }
+                return Ok(());
+            }
+            let generation = PLAYER_GEN.load(Ordering::SeqCst);
+            let reason = if desired.is_none() {
+                ReleaseReason::User
+            } else {
+                ReleaseReason::Replace
+            };
+            store_pending(None);
+            let token = next_release_token();
+            let app = app.clone();
+            spawn_release(app, generation, reason, token, move |app, destroyed| {
+                if !should_apply_ticket(ticket, APPLY_TICKET.load(Ordering::SeqCst))
+                    || !release_is_current(token, generation)
+                {
+                    return;
+                }
+                store_url(None);
+                if destroyed {
+                    if let Some(url) = desired {
+                        if let Err(error) = open_player(app, &url) {
+                            let _ = crate::diagnostic::append_log(
+                                app,
+                                &format!("external player {error}"),
+                            );
+                        } else {
+                            store_url(Some(url));
+                        }
+                    }
+                } else if let Some(url) = desired {
+                    store_pending(Some(url));
                 } else {
-                    ReleaseReason::Replace
-                };
-                perform_release(reason, &mut TauriHost { app, generation });
-            }
-            store_url(None);
-            if let Some(url) = desired {
-                open_player(app, &url)?;
-                store_url(Some(url));
-            }
+                    note_hidden_without_destroy(app, generation);
+                }
+            });
             Ok(())
         }
     }
 }
 
 fn open_player(app: &AppHandle, target: &str) -> Result<(), String> {
+    if app.get_window(LABEL).is_some() {
+        return Err("E_PLAYER_BUSY".to_string());
+    }
+    CLOSE_NOTIFIED.store(false, Ordering::SeqCst);
     let data_dir = player_data_dir(app)?;
     if let Ok(mut guard) = PLAYER_DATA_DIR.lock() {
         *guard = Some(data_dir.clone());
@@ -378,8 +636,7 @@ fn open_player(app: &AppHandle, target: &str) -> Result<(), String> {
         tauri::LogicalPosition::new(0.0, 0.0),
         tauri::LogicalSize::new(420.0, HEADER_LOGICAL),
     ) {
-        PLAYER_OPEN.store(false, Ordering::SeqCst);
-        let _ = window.destroy();
+        schedule_failed_open(app, generation);
         return Err(error.to_string());
     }
     if let Err(error) = window.add_child(
@@ -393,8 +650,7 @@ fn open_player(app: &AppHandle, target: &str) -> Result<(), String> {
         tauri::LogicalPosition::new(0.0, HEADER_LOGICAL),
         tauri::LogicalSize::new(420.0, 280.0),
     ) {
-        PLAYER_OPEN.store(false, Ordering::SeqCst);
-        let _ = window.destroy();
+        schedule_failed_open(app, generation);
         return Err(error.to_string());
     }
     place_noise_page(&window);
@@ -487,25 +743,29 @@ fn arm_watchdog(app: AppHandle, generation: u64, data_dir: PathBuf) {
             if ready && !ui_responds(&app, Duration::from_millis(500)) {
                 misses = misses.saturating_add(1);
                 if ui_hang_should_release(misses, true) {
+                    // 先在这条后台线程结束隔离进程，再按「确认退出后才销毁」收尾。
                     terminate_dir(&data_dir);
+                    let token = next_release_token();
                     let app2 = app.clone();
-                    let _ = app.run_on_main_thread(move || {
-                        if PLAYER_GEN.load(Ordering::SeqCst) != generation {
-                            return;
-                        }
-                        let _ = crate::diagnostic::append_log(
-                            &app2,
-                            "external player ui unresponsive; released isolated webview",
-                        );
-                        perform_release(
-                            ReleaseReason::User,
-                            &mut TauriHost {
-                                app: &app2,
-                                generation,
-                            },
-                        );
-                        store_url(None);
-                    });
+                    spawn_release(
+                        app2,
+                        generation,
+                        ReleaseReason::User,
+                        token,
+                        move |app, destroyed| {
+                            if !release_is_current(token, generation) {
+                                return;
+                            }
+                            let _ = crate::diagnostic::append_log(
+                                app,
+                                "external player ui unresponsive; released isolated webview",
+                            );
+                            store_url(None);
+                            if !destroyed {
+                                note_hidden_without_destroy(app, generation);
+                            }
+                        },
+                    );
                     return;
                 }
             } else if ready {
@@ -537,6 +797,7 @@ fn ui_responds(app: &AppHandle, timeout: Duration) -> bool {
     false
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn terminate_isolated_processes() {
     let Some(dir) = PLAYER_DATA_DIR.lock().ok().and_then(|guard| guard.clone()) else {
         return;
@@ -544,19 +805,59 @@ fn terminate_isolated_processes() {
     terminate_dir(&dir);
 }
 
+fn sweep_isolated_processes() -> IsolateSweep {
+    let Some(dir) = PLAYER_DATA_DIR.lock().ok().and_then(|guard| guard.clone()) else {
+        return IsolateSweep {
+            matched: 0,
+            remaining: 0,
+        };
+    };
+    let (pids, host_unreadable) = processes_for_dir(&dir);
+    let matched = pids.len();
+    for pid in &pids {
+        terminate_pid(*pid);
+    }
+    let remaining = if unseen_host_blocks_destroy(matched, host_unreadable) {
+        1
+    } else if pids.is_empty() {
+        0
+    } else {
+        remaining_after_wait(&pids, Duration::from_millis(800))
+    };
+    IsolateSweep { matched, remaining }
+}
+
 fn terminate_dir(dir: &Path) {
-    let dir = dir.to_string_lossy();
-    let commands = webview_commands();
-    let borrowed: Vec<(u32, &str)> = commands
-        .iter()
-        .map(|(pid, command)| (*pid, command.as_str()))
-        .collect();
-    for pid in player_pids_from_commands(std::process::id(), &dir, &borrowed) {
+    let (pids, _) = processes_for_dir(dir);
+    for pid in pids {
         terminate_pid(pid);
     }
 }
 
-fn webview_commands() -> Vec<(u32, String)> {
+fn processes_for_dir(dir: &Path) -> (Vec<u32>, bool) {
+    let dir_text = dir.to_string_lossy();
+    let processes = webview_processes();
+    let host_unreadable = processes
+        .iter()
+        .any(|item| item.host && item.command.trim().is_empty() && item.extra.is_empty());
+    let borrowed: Vec<(u32, &str, &str)> = processes
+        .iter()
+        .map(|item| (item.pid, item.command.as_str(), item.extra.as_str()))
+        .collect();
+    (
+        player_pids_from_details(std::process::id(), &dir_text, &borrowed),
+        host_unreadable,
+    )
+}
+
+struct ListedProcess {
+    pid: u32,
+    command: String,
+    extra: String,
+    host: bool,
+}
+
+fn webview_processes() -> Vec<ListedProcess> {
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
@@ -573,26 +874,126 @@ fn webview_commands() -> Vec<(u32, String)> {
                 .map(|part| part.to_string_lossy())
                 .collect::<Vec<_>>()
                 .join(" ");
-            (pid.as_u32(), command)
+            let mut label = process.name().to_string_lossy().into_owned();
+            if let Some(exe) = process.exe() {
+                label.push(' ');
+                label.push_str(&exe.to_string_lossy());
+            }
+            let extra = if looks_like_webview_process(&label) {
+                linux_process_extra(pid.as_u32())
+            } else {
+                String::new()
+            };
+            ListedProcess {
+                pid: pid.as_u32(),
+                command,
+                extra,
+                host: webview_host_process(&label),
+            }
         })
         .collect()
+}
+
+fn looks_like_webview_process(label: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    label.contains("webview") || label.contains("webkit") || label.contains("msedge")
+}
+
+fn webview_host_process(label: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    label.contains("msedgewebview2")
+        || label.contains("webkitwebprocess")
+        || label.contains("webkitnetworkprocess")
+        || label.contains("com.apple.webkit")
+}
+
+pub(crate) fn unseen_host_blocks_destroy(matched: usize, host_unreadable: bool) -> bool {
+    matched == 0 && host_unreadable
+}
+
+#[cfg(target_os = "linux")]
+fn linux_process_extra(pid: u32) -> String {
+    let mut parts = Vec::new();
+    if let Ok(bytes) = std::fs::read(format!("/proc/{pid}/environ")) {
+        parts.push(String::from_utf8_lossy(&bytes).replace('\0', " "));
+    }
+    if let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/maps")) {
+        parts.push(text);
+    }
+    parts.join("\n")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linux_process_extra(_pid: u32) -> String {
+    String::new()
+}
+
+fn remaining_after_wait(pids: &[u32], timeout: Duration) -> usize {
+    let started = Instant::now();
+    loop {
+        let alive = count_alive(pids);
+        if alive == 0 || started.elapsed() >= timeout {
+            return alive;
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn count_alive(pids: &[u32]) -> usize {
+    let mut system = sysinfo::System::new();
+    let wanted: Vec<sysinfo::Pid> = pids.iter().copied().map(sysinfo::Pid::from_u32).collect();
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&wanted),
+        true,
+        sysinfo::ProcessRefreshKind::nothing(),
+    );
+    pids.iter()
+        .filter(|pid| {
+            system
+                .process(sysinfo::Pid::from_u32(**pid))
+                .is_some_and(|process| {
+                    !matches!(
+                        process.status(),
+                        sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
+                    )
+                })
+        })
+        .count()
 }
 
 fn terminate_pid(pid: u32) {
     let mut command = if cfg!(windows) {
         let mut command = std::process::Command::new("taskkill");
-        command.args(["/PID", &pid.to_string(), "/F"]);
+        command.args(["/PID", &pid.to_string(), "/F", "/T"]);
         command
     } else {
         let mut command = std::process::Command::new("kill");
         command.args(["-9", &pid.to_string()]);
         command
     };
-    let _ = command
+    let mut child = match command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return,
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if started.elapsed() < Duration::from_millis(800) => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
 }
 
 fn normalize_path(value: &str) -> String {
@@ -628,6 +1029,67 @@ mod tests {
         fn destroy(&mut self) {
             self.steps.push("destroy");
         }
+    }
+
+    #[test]
+    fn failed_kill_hides_without_destroying_on_the_ui_thread() {
+        assert_eq!(
+            ui_steps_after_kill(ReleaseReason::User, false),
+            &[ReleaseStep::Hide]
+        );
+        assert_eq!(
+            ui_steps_after_kill(ReleaseReason::User, true),
+            &[ReleaseStep::Hide, ReleaseStep::Destroy]
+        );
+        assert_eq!(
+            ui_steps_after_kill(ReleaseReason::Replace, false),
+            &[ReleaseStep::Hide]
+        );
+        assert_eq!(
+            ui_steps_after_kill(ReleaseReason::Replace, true),
+            &[
+                ReleaseStep::Hide,
+                ReleaseStep::MarkSilent,
+                ReleaseStep::Destroy
+            ]
+        );
+        assert!(!isolated_destroy_is_safe(IsolateSweep {
+            matched: 2,
+            remaining: 1
+        }));
+        assert!(isolated_destroy_is_safe(IsolateSweep {
+            matched: 1,
+            remaining: 0
+        }));
+        assert!(isolated_destroy_is_safe(IsolateSweep {
+            matched: 0,
+            remaining: 0
+        }));
+        assert!(unseen_host_blocks_destroy(0, true));
+        assert!(!unseen_host_blocks_destroy(1, true));
+        assert!(!unseen_host_blocks_destroy(0, false));
+    }
+
+    #[test]
+    fn process_text_outside_the_command_line_still_identifies_the_isolated_directory() {
+        let dir = "/tmp/external-player-webview";
+        assert_eq!(
+            player_pids_from_details(
+                1,
+                dir,
+                &[(
+                    2,
+                    "WebKitNetworkProcess",
+                    "7f00 r--p /tmp/external-player-webview/cache/cookies"
+                )]
+            ),
+            vec![2]
+        );
+        assert!(
+            player_pids_from_details(1, dir, &[(2, "WebKitNetworkProcess", "/tmp/other")])
+                .is_empty()
+        );
+        assert!(player_pids_from_details(2, dir, &[(2, "WebKitNetworkProcess", dir)]).is_empty());
     }
 
     #[test]
