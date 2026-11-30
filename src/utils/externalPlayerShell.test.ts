@@ -8,6 +8,7 @@ describe("external player shell", () => {
   it("关闭按钮调用独立命令，不把外部页面嵌进主窗口", () => {
     expect(html).toContain('id="close"');
     expect(html).toContain('aria-label="关闭"');
+    expect(html.match(/<button/g)).toHaveLength(1);
     expect(html).not.toContain("<iframe");
     expect(script).toContain('invoke("set_external_player"');
     expect(script).toContain("url: null");

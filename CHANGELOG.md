@@ -2,6 +2,13 @@
 
 格式大致遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。应用版本号以 `package.json` / `src-tauri/tauri.conf.json` 为准，本文不负责发版。
 
+## [Unreleased]
+
+### 修复
+
+- 外部白噪音播放中的跳转只放行 `https` 和 `about`，不再放行本机 `http`。打开音源仍只接受原来的 YouTube / B 站嵌入页。
+- 外部白噪音小窗只保留应用标题栏上的一颗关闭按钮。关闭仍先结束隔离网页进程，再隐藏，再销毁窗口。尚未在原生窗口上确认假死已经消失。
+
 ## [1.2.6] - 2026-11-14
 
 ### 新增

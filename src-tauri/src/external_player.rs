@@ -115,31 +115,16 @@ pub(crate) fn destroyed_should_emit(
     !silent && event_generation != 0 && event_generation == current_generation
 }
 
-/// 小窗自己的页面，或已经允许的嵌入站点。其它地址不能在这个窗口里打开。
-pub(crate) fn player_navigation_allowed(scheme: &str, host: Option<&str>) -> bool {
-    if matches!(scheme, "tauri" | "asset" | "about" | "blob") {
-        return true;
-    }
-    if !matches!(scheme, "http" | "https") {
-        return false;
-    }
-    matches!(
-        host,
-        Some(
-            "localhost"
-                | "127.0.0.1"
-                | "tauri.localhost"
-                | "asset.localhost"
-                | "www.youtube.com"
-                | "youtube.com"
-                | "www.youtube-nocookie.com"
-                | "youtube-nocookie.com"
-                | "player.bilibili.com"
-                | "www.bilibili.com"
-                | "bilibili.com"
-                | "m.bilibili.com"
-        )
-    )
+/// 播放页跳转与旧窗口相同：只看协议，放行 `https` 和 `about`。
+/// 不放行 `http`（包括 localhost / 127.0.0.1），也不放行 `tauri` / `asset` / `blob`。
+/// 壳页面是另一个 webview，不走这里。打开音源仍由 `external_player_url_allowed` 限制为嵌入页。
+pub(crate) fn player_navigation_allowed(scheme: &str, _host: Option<&str>) -> bool {
+    matches!(scheme, "https" | "about")
+}
+
+/// 不用系统装饰，避免和 36px 应用标题栏各有一颗关闭按钮。
+pub(crate) fn player_uses_native_decorations() -> bool {
+    false
 }
 
 /// 只允许已经解析好的 YouTube / B 站嵌入页。主窗口不再内嵌这些页面。
@@ -375,7 +360,7 @@ fn open_player(app: &AppHandle, target: &str) -> Result<(), String> {
         .inner_size(420.0, 316.0)
         .min_inner_size(320.0, 180.0)
         .resizable(true)
-        .decorations(true)
+        .decorations(player_uses_native_decorations())
         .always_on_top(true)
         .focused(false)
         .background_color(tauri::utils::config::Color(0xF6, 0xF5, 0xF0, 0xFF))
@@ -744,11 +729,13 @@ mod tests {
         assert!(!external_player_url_allowed(
             "https://user:pass@www.youtube.com/embed/dQw4w9WgXcQ"
         ));
-        assert!(player_navigation_allowed("blob", None));
-        assert!(player_navigation_allowed("about", None));
-        assert!(!player_navigation_allowed("javascript", None));
-        assert!(player_navigation_allowed("http", Some("localhost")));
-        assert!(player_navigation_allowed("tauri", None));
+        assert!(!external_player_url_allowed("http://127.0.0.1/"));
+        assert!(!external_player_url_allowed("http://localhost/"));
+        assert!(!player_uses_native_decorations());
+    }
+
+    #[test]
+    fn playback_navigation_matches_the_old_https_or_about_rule() {
         assert!(player_navigation_allowed(
             "https",
             Some("www.youtube-nocookie.com")
@@ -757,7 +744,15 @@ mod tests {
             "https",
             Some("player.bilibili.com")
         ));
-        assert!(!player_navigation_allowed("https", Some("evil.example")));
+        assert!(player_navigation_allowed("https", Some("evil.example")));
+        assert!(player_navigation_allowed("about", None));
+        assert!(!player_navigation_allowed("http", Some("localhost")));
+        assert!(!player_navigation_allowed("http", Some("127.0.0.1")));
+        assert!(!player_navigation_allowed("http", Some("www.youtube.com")));
+        assert!(!player_navigation_allowed("tauri", Some("localhost")));
+        assert!(!player_navigation_allowed("asset", None));
+        assert!(!player_navigation_allowed("blob", None));
         assert!(!player_navigation_allowed("file", None));
+        assert!(!player_navigation_allowed("javascript", None));
     }
 }
