@@ -20,6 +20,7 @@
     "core:window:allow-set-focus",
     "core:window:allow-is-maximized",
     "core:window:allow-set-size",
+    "core:window:allow-set-title",
     "core:app:default",
     "store:default",
     "sql:default",

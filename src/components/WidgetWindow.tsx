@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { applyWindowTitle } from "../utils/windowTitle";
 import {
   BookOpen,
   Unlock,
@@ -338,7 +339,7 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   }, [undoToast]);
 
   useEffect(() => {
-    getCurrentWebviewWindow().setTitle(t.app.title);
+    void applyWindowTitle(t.app.title, (title) => getCurrentWebviewWindow().setTitle(title));
   }, [t.app.title]);
 
   const urgentTasks = useMemo(

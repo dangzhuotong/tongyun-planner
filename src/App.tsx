@@ -118,6 +118,7 @@ import { useStoreInit } from "./hooks/useStoreInit";
 import { usePlannerAgent } from "./hooks/usePlannerAgent";
 import { SyncConflictModal } from "./components/sync/SyncConflictModal";
 import { ensureDailySnapshot } from "./utils/sync/localSnapshots";
+import { applyWindowTitle } from "./utils/windowTitle";
 
 /** 当前 webview 是否为主窗口（同步调度 / 退出刷盘只允许主窗口执行，避免挂件、便签窗口重复同步或抢先退出） */
 function isMainWebview(): boolean {
@@ -266,12 +267,7 @@ function AppBody() {
   }, []);
 
   useEffect(() => {
-    document.title = t.app.title;
-    try {
-      getCurrentWebviewWindow().setTitle(t.app.title);
-    } catch {
-      /* 非 Tauri 环境忽略 */
-    }
+    void applyWindowTitle(t.app.title, (title) => getCurrentWebviewWindow().setTitle(title));
   }, [t.app.title]);
 
   useEffect(() => {
