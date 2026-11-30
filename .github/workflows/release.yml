@@ -37,7 +37,11 @@ jobs:
           cache: 'npm'
 
       - name: Install Rust
+        # Match rust-toolchain.toml. Pass the version as an input: this action
+        # has no 1.100.1 ref, and @stable alone would float to a later compiler.
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
 
       - name: Add macOS universal targets
         if: matrix.os == 'macos'

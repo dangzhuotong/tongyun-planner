@@ -1,0 +1,7 @@
+# Lockfile crates use edition 2024. Tauri 2.12 declares rust-version 1.90,
+# and Cargo 1.83 cannot parse those manifests. 1.100.1 is the stable
+# toolchain this repository's checks were verified with.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt"]
+profile = "minimal"

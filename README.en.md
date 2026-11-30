@@ -84,7 +84,7 @@ Installers do not currently have operating-system code signing or Apple notariza
 
 Built with Tauri 2 · React 19 · TypeScript · Rust · SQLite.
 
-Use Node.js 22.12+, stable Rust, and the native build dependencies for your operating system.
+Use Node.js 22.12+. The Rust version is pinned in `rust-toolchain.toml` at the repository root; rustup selects it automatically. You also need the native build dependencies for your operating system.
 
 ```bash
 git clone https://github.com/dangzhuotong/tongyun-planner.git
