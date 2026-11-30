@@ -29,7 +29,12 @@ import {
 } from "lucide-react";
 import type { AppTab, AlertSoundType } from "../types";
 import { audioEngine } from "../utils/audioEngine";
-import { autoNoiseToggleAction } from "../utils/noisePolicy";
+import { autoNoiseToggleAction, planFocusAutoplay } from "../utils/noisePolicy";
+import {
+  loadCustomNoiseActiveId,
+  loadCustomNoiseLinks,
+  loadNoiseSource,
+} from "../utils/customNoise";
 import { useTranslation } from "../i18n/LanguageContext";
 import { usePomodoroContext } from "../context/PomodoroContext";
 import { NOISE_DEFINITIONS, getVisibleNoises } from "../constants";
@@ -127,7 +132,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
       startExternalNoise,
       stopNoise,
       applyAutoNoise,
-      noiseSource,
+      activeCustomNoiseId,
       isPlayingExternalNoise,
       setIsPlayingExternalNoise,
       externalPlaySignal,
@@ -874,13 +879,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                       onClick={() => {
                         if (isAnyNoisePlaying) {
                           stopNoise();
+                        } else if (loadNoiseSource() === "external") {
+                          startExternalNoise();
+                          setCustomNoiseOpen(true);
                         } else {
-                          if (noiseSource === "external") {
-                            startExternalNoise();
-                            setCustomNoiseOpen(true);
-                          } else {
-                            startNoise(selectedNoiseType, noiseVolume);
-                          }
+                          startNoise(selectedNoiseType, noiseVolume);
                         }
                       }}
                       className={`px-2 py-0.5 rounded-md border text-[9px] font-semibold transition-all cursor-pointer ${
@@ -931,7 +934,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                           setNoiseVolume(val);
                           audioEngine.setVolume(val);
                           if (!isAnyNoisePlaying && val > 0) {
-                            if (noiseSource === "external") {
+                            if (loadNoiseSource() === "external") {
                               startExternalNoise();
                               setCustomNoiseOpen(true);
                             } else {
@@ -961,10 +964,21 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                             isBreak: pomodoroIsBreak,
                           });
                           if (action === "start") {
-                            if (noiseSource === "external") {
-                              startExternalNoise();
+                            const links = loadCustomNoiseLinks();
+                            const plan = planFocusAutoplay({
+                              autoNoiseEnabled: true,
+                              active: true,
+                              isBreak: false,
+                              manuallyStopped: false,
+                              noiseSource: loadNoiseSource(),
+                              linkIds: links.map((link) => link.id),
+                              selectedLinkId: loadCustomNoiseActiveId(),
+                              whenIdle: "leave",
+                            });
+                            if (plan.mode === "external") {
+                              startExternalNoise(plan.linkId);
                               setCustomNoiseOpen(true);
-                            } else {
+                            } else if (plan.mode === "internal") {
                               startNoise(selectedNoiseType, noiseVolume);
                             }
                           } else if (action === "stop") {
@@ -1181,6 +1195,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
             onClose={() => setCustomNoiseOpen(false)}
             stopSignal={noiseStartSignal + externalStopSignal}
             playSignal={externalPlaySignal}
+            playLinkId={activeCustomNoiseId}
             volume={noiseVolume}
             visible={customNoiseOpen}
             onStartExternal={(id) => {

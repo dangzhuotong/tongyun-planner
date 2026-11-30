@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   autoNoiseToggleAction,
   nextNoiseStartSignal,
+  planFocusAutoplay,
   resolveAutoNoiseTarget,
+  selectedExternalLinkId,
   shouldAutoStartNoise,
   shouldEmitExternalPlaySignal,
   shouldResumeNoiseAfterMicroBreak,
@@ -43,22 +45,16 @@ describe("noisePolicy", () => {
       expect(autoNoiseToggleAction({ enabling: true, active: false, isBreak: false })).toBe(
         "leave",
       );
-      expect(autoNoiseToggleAction({ enabling: true, active: false, isBreak: true })).toBe(
-        "leave",
-      );
+      expect(autoNoiseToggleAction({ enabling: true, active: false, isBreak: true })).toBe("leave");
       expect(autoNoiseToggleAction({ enabling: true, active: true, isBreak: true })).toBe("leave");
     });
 
     it("打开开关时，只有专注进行中才立刻播放", () => {
-      expect(autoNoiseToggleAction({ enabling: true, active: true, isBreak: false })).toBe(
-        "start",
-      );
+      expect(autoNoiseToggleAction({ enabling: true, active: true, isBreak: false })).toBe("start");
     });
 
     it("关掉开关时停止播放，且不视为手动静音", () => {
-      expect(autoNoiseToggleAction({ enabling: false, active: true, isBreak: false })).toBe(
-        "stop",
-      );
+      expect(autoNoiseToggleAction({ enabling: false, active: true, isBreak: false })).toBe("stop");
       expect(autoNoiseToggleAction({ enabling: false, active: false, isBreak: false })).toBe(
         "stop",
       );
@@ -191,6 +187,64 @@ describe("noisePolicy", () => {
           hasCustomNoiseLink: true,
         }),
       ).toBe("none");
+    });
+  });
+
+  describe("planFocusAutoplay", () => {
+    const playing = {
+      autoNoiseEnabled: true,
+      active: true,
+      isBreak: false,
+      manuallyStopped: false,
+      noiseSource: "external" as const,
+      linkIds: ["rain", "cafe"],
+      selectedLinkId: "cafe",
+      whenIdle: "stop" as const,
+    };
+
+    it("plays the selected external link instead of the built-in default", () => {
+      expect(planFocusAutoplay(playing)).toEqual({ mode: "external", linkId: "cafe" });
+    });
+
+    it("falls back to the first saved link when the selected id is gone", () => {
+      expect(planFocusAutoplay({ ...playing, selectedLinkId: "missing" })).toEqual({
+        mode: "external",
+        linkId: "rain",
+      });
+      expect(selectedExternalLinkId(["rain", "cafe"], "missing")).toBe("rain");
+      expect(selectedExternalLinkId([], "cafe")).toBeNull();
+    });
+
+    it("keeps the built-in source when that is the current selection", () => {
+      expect(
+        planFocusAutoplay({
+          ...playing,
+          noiseSource: "internal",
+          whenIdle: "leave",
+        }),
+      ).toEqual({ mode: "internal" });
+    });
+
+    it("uses the built-in source when external is selected but no link is saved", () => {
+      expect(planFocusAutoplay({ ...playing, linkIds: [], selectedLinkId: null })).toEqual({
+        mode: "internal",
+      });
+    });
+
+    it("does not start noise when autoplay is off, during a break, or after a manual mute", () => {
+      expect(planFocusAutoplay({ ...playing, autoNoiseEnabled: false, whenIdle: "leave" })).toEqual(
+        {
+          mode: "leave",
+        },
+      );
+      expect(planFocusAutoplay({ ...playing, autoNoiseEnabled: false, whenIdle: "stop" })).toEqual({
+        mode: "stop",
+      });
+      expect(planFocusAutoplay({ ...playing, isBreak: true })).toEqual({ mode: "stop" });
+      expect(planFocusAutoplay({ ...playing, active: false, whenIdle: "leave" })).toEqual({
+        mode: "leave",
+      });
+      expect(planFocusAutoplay({ ...playing, manuallyStopped: true })).toEqual({ mode: "stop" });
     });
   });
 });

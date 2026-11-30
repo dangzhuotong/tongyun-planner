@@ -2,7 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { ExternalLink, GripVertical, Link2, Plus, Radio, Trash2, X } from "lucide-react";
 import { useTranslation } from "../i18n/LanguageContext";
-import { listenExternalPlayerClosed, setExternalPlayerUrl } from "../utils/externalPlayer";
+import {
+  listenExternalPlayerClosed,
+  setExternalPlayerUrl,
+  setExternalPlayerVolume,
+} from "../utils/externalPlayer";
+import { applyHtmlMediaVolume, externalVolumeTarget } from "../utils/externalVolume";
+import { selectedExternalLinkId } from "../utils/noisePolicy";
 import { openExternal } from "../utils/openExternal";
 import {
   appendCustomNoiseLink,
@@ -58,6 +64,8 @@ interface CustomNoiseWindowProps {
   stopSignal: number;
   /** 每次递增表示番茄钟专注起噪或恢复播放外部音源。 */
   playSignal?: number;
+  /** 当前选中的外部链接。专注自动播放用这一条，而不是列表里的第一条。 */
+  playLinkId?: string | null;
   /** 外部音源音量（0~1）。 */
   volume?: number;
   /** 外部音源开始播放时，通知上层联动状态。 */
@@ -72,6 +80,7 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
   onClose,
   stopSignal,
   playSignal,
+  playLinkId,
   volume,
   onStartExternal,
   onStopExternal,
@@ -93,6 +102,7 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
   const positionRef = useRef(position);
   const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const volumeRef = useRef(volume);
   const consumedPlaySignalRef = useRef<number | null>(null);
   const onStartExternalRef = useRef(onStartExternal);
   const onStopExternalRef = useRef(onStopExternal);
@@ -117,12 +127,28 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
     return () => saveCustomNoiseWindowPosition(positionRef.current);
   }, []);
 
-  // 音量同步至原生多媒体标签（直链音频/视频）
   useEffect(() => {
-    if (mediaRef.current && typeof volume === "number") {
-      mediaRef.current.volume = Math.max(0, Math.min(1, volume));
+    volumeRef.current = volume;
+  }, [volume]);
+
+  // 直链写在本页元素上。YouTube / B 站的独立窗口另走音量命令。
+  useEffect(() => {
+    if (typeof volume !== "number") return;
+    if (mediaRef.current) applyHtmlMediaVolume(mediaRef.current, volume);
+    const kind = links.find((link) => link.id === activeId)?.kind ?? null;
+    if (externalVolumeTarget(kind) === "window") {
+      void setExternalPlayerVolume(volume).catch((error) => {
+        console.warn("[noise] external volume", error);
+      });
     }
-  }, [volume, activeId]);
+  }, [volume, activeId, links]);
+
+  // autoPlay 只在元素第一次挂上时生效。专注信号到来时再显式 play 一次。
+  useEffect(() => {
+    const media = mediaRef.current;
+    if (!media || typeof media.play !== "function") return;
+    void media.play().catch(() => {});
+  }, [activeId, playSignal]);
 
   // 内置白噪音开始播放时收起外部播放器（渲染期对齐，避免额外一次 effect 提交）。
   const [lastStopSignal, setLastStopSignal] = useState(stopSignal);
@@ -142,14 +168,17 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
     consumedPlaySignalRef.current = signal;
     if (firstSight && signal === 0) return;
 
-    const targetId = activeId ?? (links.length > 0 ? links[0].id : null);
+    const targetId = selectedExternalLinkId(
+      links.map((link) => link.id),
+      playLinkId ?? loadCustomNoiseActiveId() ?? activeId,
+    );
     if (!targetId) return;
     if (activeId !== targetId) {
       setActiveId(targetId);
       saveCustomNoiseActiveId(targetId);
     }
     onStartExternalRef.current?.(targetId);
-  }, [playSignal, activeId, links]);
+  }, [playSignal, playLinkId, activeId, links]);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -235,15 +264,19 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
   }, [error, s]);
 
   const activeLink = links.find((link) => link.id === activeId) ?? null;
-  const externalEmbedUrl =
-    activeLink && activeLink.kind !== "media" ? activeLink.embedUrl : null;
+  const externalEmbedUrl = activeLink && activeLink.kind !== "media" ? activeLink.embedUrl : null;
 
   // YouTube / B 站放到独立窗口。主 WebView 不再挂第三方页面，页面卡死也不会冻住主界面。
   useEffect(() => {
     let cancelled = false;
-    void setExternalPlayerUrl(externalEmbedUrl).catch((error) => {
-      if (!cancelled) console.warn("[noise] external player", error);
-    });
+    void setExternalPlayerUrl(externalEmbedUrl)
+      .then(() => {
+        if (cancelled || externalEmbedUrl == null || typeof volumeRef.current !== "number") return;
+        return setExternalPlayerVolume(volumeRef.current);
+      })
+      .catch((error) => {
+        if (!cancelled) console.warn("[noise] external player", error);
+      });
     return () => {
       cancelled = true;
     };
@@ -260,7 +293,6 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
     let cancelled = false;
     void listenExternalPlayerClosed(() => {
       setActiveId(null);
-      saveCustomNoiseActiveId(null);
       onStopExternalRef.current?.();
     })
       .then((stop) => {
@@ -402,10 +434,7 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
                   controls
                   autoPlay
                   onLoadedMetadata={(e) => {
-                    (e.currentTarget as HTMLVideoElement).volume = Math.max(
-                      0,
-                      Math.min(1, volume ?? 0.35),
-                    );
+                    applyHtmlMediaVolume(e.currentTarget, volume ?? 0.35);
                   }}
                   className="w-full h-[150px] bg-black"
                   data-testid="custom-noise-media"
@@ -420,10 +449,7 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
                   controls
                   autoPlay
                   onLoadedMetadata={(e) => {
-                    (e.currentTarget as HTMLAudioElement).volume = Math.max(
-                      0,
-                      Math.min(1, volume ?? 0.35),
-                    );
+                    applyHtmlMediaVolume(e.currentTarget, volume ?? 0.35);
                   }}
                   className="w-full h-8"
                   data-testid="custom-noise-media"
