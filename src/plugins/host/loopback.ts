@@ -1,12 +1,27 @@
 const SECRET_QUERY = new Set([
   "token",
-  "access_token",
+  "accesstoken",
   "password",
   "secret",
   "key",
-  "api_key",
+  "apikey",
   "authorization",
 ]);
+
+/** 去掉大小写、下划线和方括号，让 api_key / apiKey / token[] 落在同一条拒绝名单上。 */
+function canonicalQueryKey(key: string): string {
+  return key.toLowerCase().replace(/[^a-z]/g, "");
+}
+
+/** 路径里的百分号和反斜杠会在下游被当成另一种路径，前缀判断认不出。 */
+function rawPath(url: string): string {
+  const match = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*([^?#]*)/i.exec(url);
+  return match?.[1] ?? "";
+}
+
+function pathSmugglesSeparator(path: string): boolean {
+  return path.includes("%") || path.includes("\\");
+}
 
 const SEGMENT = /^[a-z0-9_-]{1,32}$/;
 
@@ -47,7 +62,8 @@ export function assertLoopbackRule(rule: LoopbackRule): void {
     !rule.pathPrefix.startsWith("/") ||
     rule.pathPrefix === "/" ||
     rule.pathPrefix.includes("..") ||
-    rule.pathPrefix.includes("?")
+    rule.pathPrefix.includes("?") ||
+    pathSmugglesSeparator(rule.pathPrefix)
   ) {
     throw new Error("loopback_rejected");
   }
@@ -77,9 +93,11 @@ export function assertLoopbackGet(url: string, rules: LoopbackRule[]): void {
     throw new Error("loopback_rejected");
   }
   if (!parsed.port) throw new Error("loopback_rejected");
-  if (parsed.pathname.split("/").includes("..")) throw new Error("loopback_rejected");
+  if (pathSmugglesSeparator(rawPath(url)) || parsed.pathname.split("/").includes("..")) {
+    throw new Error("loopback_rejected");
+  }
   for (const [key] of parsed.searchParams) {
-    if (SECRET_QUERY.has(key.toLowerCase())) throw new Error("loopback_rejected");
+    if (SECRET_QUERY.has(canonicalQueryKey(key))) throw new Error("loopback_rejected");
   }
   const ok = rules.some((rule) => {
     assertLoopbackRule(rule);

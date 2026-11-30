@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -10,11 +11,11 @@ use tauri::Manager;
 const MAX_BODY: usize = 256 * 1024;
 const SECRET_QUERY: &[&str] = &[
     "token",
-    "access_token",
+    "accesstoken",
     "password",
     "secret",
     "key",
-    "api_key",
+    "apikey",
     "authorization",
 ];
 
@@ -44,8 +45,58 @@ fn path_matches(path: &str, prefix: &str) -> bool {
     path == prefix || path.starts_with(&format!("{prefix}/"))
 }
 
+fn canonical_query_key(key: &str) -> String {
+    key.chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn raw_path(url: &str) -> &str {
+    let Some((_, rest)) = url.split_once("://") else {
+        return "";
+    };
+    let Some(start) = rest.find('/') else {
+        return "";
+    };
+    let path = &rest[start..];
+    match path.find(['?', '#']) {
+        Some(end) => &path[..end],
+        None => path,
+    }
+}
+
+fn path_smuggles_separator(path: &str) -> bool {
+    path.contains('%') || path.contains('\\')
+}
+
+fn ensure_loopback_target(url: &reqwest::Url) -> Result<(), String> {
+    let host = url.host_str().unwrap_or("");
+    let port = url.port().ok_or_else(|| "loopback_rejected".to_string())?;
+    if host == "127.0.0.1" {
+        return Ok(());
+    }
+    let mut saw = false;
+    for addr in (host, port)
+        .to_socket_addrs()
+        .map_err(|_| "loopback_rejected".to_string())?
+    {
+        saw = true;
+        if !addr.ip().is_loopback() {
+            return Err("loopback_rejected".into());
+        }
+    }
+    if !saw {
+        return Err("loopback_rejected".into());
+    }
+    Ok(())
+}
+
 pub fn check_loopback_get(url: &str, prefixes: &[LoopbackPrefix]) -> Result<reqwest::Url, String> {
     if prefixes.is_empty() || prefixes.len() > 8 {
+        return Err("loopback_rejected".into());
+    }
+    if path_smuggles_separator(raw_path(url)) {
         return Err("loopback_rejected".into());
     }
     let parsed = reqwest::Url::parse(url).map_err(|_| "loopback_rejected".to_string())?;
@@ -63,12 +114,16 @@ pub fn check_loopback_get(url: &str, prefixes: &[LoopbackPrefix]) -> Result<reqw
         return Err("loopback_rejected".into());
     }
     for (key, _) in parsed.query_pairs() {
-        if SECRET_QUERY.contains(&key.to_ascii_lowercase().as_str()) {
+        let canonical = canonical_query_key(&key);
+        if SECRET_QUERY.contains(&canonical.as_str()) {
             return Err("loopback_rejected".into());
         }
     }
     let mut matched = false;
     for prefix in prefixes {
+        if path_smuggles_separator(raw_path(&prefix.prefix)) {
+            return Err("loopback_rejected".into());
+        }
         let rule = reqwest::Url::parse(&prefix.prefix).map_err(|_| "loopback_rejected".to_string())?;
         if rule.scheme() != "http"
             || rule.host_str() != Some(host)
@@ -124,6 +179,13 @@ pub fn write_secret_map(path: &std::path::Path, map: &std::collections::HashMap<
     }
     let mut file = options.open(path).map_err(|_| "secret_store".to_string())?;
     file.write_all(&data).map_err(|_| "secret_store".to_string())?;
+    drop(file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|_| "secret_store".to_string())?;
+    }
     Ok(())
 }
 
@@ -214,9 +276,11 @@ pub fn plugin_loopback_get(
 }
 
 pub fn perform_get(url: &reqwest::Url, secret: Option<&str>) -> Result<LoopbackBody, String> {
+    ensure_loopback_target(url)?;
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .build()
         .map_err(|_| "network".to_string())?;
     let mut req = client.get(url.clone());
@@ -234,11 +298,15 @@ pub fn perform_get(url: &reqwest::Url, secret: Option<&str>) -> Result<LoopbackB
             body: String::new(),
         });
     }
-    let bytes = response.bytes().map_err(|_| "network".to_string())?;
-    if bytes.len() > MAX_BODY {
+    let mut buf = Vec::new();
+    response
+        .take((MAX_BODY as u64) + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "network".to_string())?;
+    if buf.len() > MAX_BODY {
         return Err("body_too_large".into());
     }
-    let body = String::from_utf8(bytes.to_vec()).unwrap_or_default();
+    let body = String::from_utf8(buf).unwrap_or_default();
     Ok(LoopbackBody { status, body })
 }
 
@@ -260,6 +328,14 @@ mod tests {
         let prefixes = vec![prefix("http://127.0.0.1:9/api/v1", &[])];
         assert!(check_loopback_get("https://example.com/api/v1", &prefixes).is_err());
         assert!(check_loopback_get("http://127.0.0.1:9/api/v1?token=abc", &prefixes).is_err());
+        assert!(check_loopback_get("http://127.0.0.1:9/api/v1?apiKey=abc", &prefixes).is_err());
+        assert!(check_loopback_get("http://127.0.0.1:9/api/v1?access-token=abc", &prefixes).is_err());
+        assert!(check_loopback_get(
+            "http://127.0.0.1:9/api/v1/projects/foo%2f..%2fadmin",
+            &prefixes
+        )
+        .is_err());
+        assert!(check_loopback_get("http://127.0.0.1:9/api/v1/projects/abc\\article", &prefixes).is_err());
         assert!(check_loopback_get("http://user:pw@127.0.0.1:9/api/v1", &prefixes).is_err());
         assert!(check_loopback_get("http://127.0.0.1/api/v1", &prefixes).is_err());
         assert!(check_loopback_get("http://127.0.0.1:9/other", &prefixes).is_err());
@@ -272,6 +348,14 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("plugin-sessions.json");
+        #[cfg(unix)]
+        {
+            use std::fs::OpenOptions;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut created = OpenOptions::new();
+            created.create(true).write(true).mode(0o644);
+            created.open(&path).unwrap();
+        }
         let mut map = HashMap::new();
         map.insert("org.example.reader".to_string(), "fixture-secret".to_string());
         write_secret_map(&path, &map).unwrap();

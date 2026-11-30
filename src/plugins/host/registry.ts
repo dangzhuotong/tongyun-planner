@@ -200,6 +200,7 @@ export class PluginHost {
         record.status = "disabled";
         record.reason = undefined;
       }
+      void this.loopback?.forgetSecret(record.plugin.manifest.id);
     }
   }
 
