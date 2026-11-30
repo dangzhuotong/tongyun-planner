@@ -1,8 +1,9 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import type { CustomizationConfig } from "../../types";
+import { storage } from "../../utils/unifiedStorage";
 import { builtinPlugins } from "../builtins";
 import { PluginHost } from "./registry";
-import type { KeyValueStore, PluginBridges } from "./types";
+import { PLUGIN_STATE_KEY, type KeyValueStore, type PluginBridges } from "./types";
 
 interface PluginHostContextValue {
   host: PluginHost;
@@ -27,6 +28,7 @@ function browserStore(): KeyValueStore {
     setItem(key, value) {
       try {
         localStorage.setItem(key, value);
+        if (key === PLUGIN_STATE_KEY) storage.notePendingMirror(key);
       } catch {
         /* 配额或隐私模式写失败时，本次会话仍用内存里的宿主状态 */
       }
@@ -54,6 +56,18 @@ export function PluginHostProvider({
   });
   const [revision, setRevision] = useState(0);
   const bridges: PluginBridges = { saveTask, saveJournal, config };
+  host.setBridges(bridges);
+  useEffect(() => {
+    let cancelled = false;
+    void storage.init().finally(() => {
+      if (cancelled) return;
+      host.reconcileEnabled();
+      setRevision((n) => n + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [host]);
 
   const value: PluginHostContextValue = {
     host,

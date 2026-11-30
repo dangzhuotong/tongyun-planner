@@ -22,6 +22,7 @@ export const CORE_STORAGE_KEYS: readonly string[] = [
   "aiApiKey",
   "providerApiKeys",
   "smtpPass",
+  "tongyun_email_config",
   "tongyun_plugin_host_v1",
 ];
 

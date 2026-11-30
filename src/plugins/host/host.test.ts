@@ -1,6 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { PluginHostProvider, usePluginHost } from "./PluginHostContext";
 import { PluginErrorBoundary } from "./PluginErrorBoundary";
 import { ALL_SYNC_CATEGORIES } from "../../utils/sync/types";
 import { builtinPlugins } from "../builtins";
@@ -284,6 +285,7 @@ describe("plugin host", () => {
   it("资讯键不碰核心存储，同步分类仍是原来的七类", () => {
     for (const key of NEWS_STORAGE_KEYS) expect(isCoreStorageKey(key)).toBe(false);
     expect(isCoreStorageKey("tongyun_journal")).toBe(true);
+    expect(isCoreStorageKey("tongyun_email_config")).toBe(true);
     expect([...ALL_SYNC_CATEGORIES]).toEqual([
       "tasks",
       "completedTasks",
@@ -294,6 +296,60 @@ describe("plugin host", () => {
       "config",
     ]);
     expect(ALL_SYNC_CATEGORIES).not.toContain("plugins");
+  });
+
+  it("镜像回填后的启停表会纠正启动时读到的旧值", () => {
+    const store = memoryStore({
+      [PLUGIN_STATE_KEY]: JSON.stringify({ [NEWS_PLUGIN_ID]: { enabled: true } }),
+    });
+    const host = new PluginHost(store);
+    host.load(builtinPlugins);
+    expect(host.record(NEWS_PLUGIN_ID)?.status).toBe("enabled");
+    store.setItem(PLUGIN_STATE_KEY, JSON.stringify({ [NEWS_PLUGIN_ID]: { enabled: false } }));
+    host.reconcileEnabled();
+    expect(host.record(NEWS_PLUGIN_ID)?.status).toBe("disabled");
+    expect(host.sidebarItems()).toEqual([]);
+    expect(store.getItem("tongyun_news_bookmarks")).toBeNull();
+  });
+
+  it("激活失败后仍可停用，重启后保持关闭且不再调用 activate", () => {
+    const activate = vi.fn(() => {
+      throw new Error("启动失败");
+    });
+    const boom = fixture({ activate });
+    const store = memoryStore();
+    const host = new PluginHost(store);
+    host.load([boom]);
+    expect(host.record("org.tongyun.fixture")?.status).toBe("failed");
+    host.setEnabled("org.tongyun.fixture", false);
+    expect(host.record("org.tongyun.fixture")?.status).toBe("disabled");
+    expect(JSON.parse(store.getItem(PLUGIN_STATE_KEY) || "{}")).toEqual({
+      "org.tongyun.fixture": { enabled: false },
+    });
+    const restarted = new PluginHost(store);
+    restarted.load([boom]);
+    expect(restarted.record("org.tongyun.fixture")?.status).toBe("disabled");
+    expect(activate).toHaveBeenCalledTimes(1);
+  });
+
+  it("宿主会把写入桥交给 viewApi", () => {
+    function Probe() {
+      const { host } = usePluginHost();
+      return React.createElement(
+        "span",
+        null,
+        host.viewApi(NEWS_PLUGIN_ID)?.saveJournal ? "journal" : "missing",
+      );
+    }
+    const html = renderToStaticMarkup(
+      React.createElement(PluginHostProvider, {
+        saveTask: () => {},
+        saveJournal: () => {},
+        config: {} as never,
+        children: React.createElement(Probe),
+      }),
+    );
+    expect(html).toContain("journal");
   });
 
   it("未知旧 id 不会变成插件", () => {

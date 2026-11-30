@@ -274,6 +274,37 @@ export class UnifiedStorage {
     await this.writeQueue;
   }
 
+  /**
+   * 镜像接管 setItem 之前的写入也要留下待同步标记。
+   * 否则 init 看到 SQLite 里的旧值时会盖掉这次写入。
+   */
+  notePendingMirror(key: string): void {
+    if (typeof localStorage === "undefined") return;
+    const marker = PENDING_PREFIX + key;
+    const read = this.origGetItem ?? localStorage.getItem.bind(localStorage);
+    let existing: string | null;
+    try {
+      existing = read(marker);
+    } catch {
+      return;
+    }
+    if (existing !== null) return;
+    const write = this.origSetItem ?? localStorage.setItem.bind(localStorage);
+    let token = String(Date.now());
+    try {
+      if (globalThis.crypto?.randomUUID) token = globalThis.crypto.randomUUID();
+    } catch {
+      /* 用时间戳做标记即可 */
+    }
+    try {
+      write(marker, token);
+    } catch {
+      return;
+    }
+    this.dirtyKeys.add(key);
+    if (this.initialized) this.scheduleFlush();
+  }
+
   isMirrorReady(): boolean {
     return this.initialized && this.overridden;
   }

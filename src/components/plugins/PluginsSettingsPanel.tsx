@@ -62,7 +62,7 @@ export function PluginsSettingsPanel() {
         const manifest = row.plugin.manifest;
         const switchable =
           row.status === "enabled" || row.status === "disabled" || row.status === "failed";
-        const checked = row.status === "enabled";
+        const checked = row.status === "enabled" || row.status === "failed";
         return (
           <div
             key={manifest.id}

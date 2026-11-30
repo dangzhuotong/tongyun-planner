@@ -140,6 +140,29 @@ export class PluginHost {
     this.store.setItem(PLUGIN_STATE_KEY, serializeEnabledMap(this.enabledMap));
   }
 
+  /**
+   * 重新读取启停表。
+   * 宿主第一次 load 时，SQLite 镜像可能还没把持久化值写回 localStorage。
+   */
+  reconcileEnabled(): void {
+    this.enabledMap = loadEnabledMap(this.store);
+    for (const record of this.records) {
+      if (record.status === "invalid" || record.status === "incompatible") continue;
+      const want =
+        this.enabledMap[record.plugin.manifest.id]?.enabled ??
+        record.plugin.manifest.defaultEnabled;
+      if (want) {
+        if (record.status === "disabled") this.activate(record);
+        continue;
+      }
+      if (record.status === "enabled" || record.status === "failed") {
+        this.deactivate(record);
+        record.status = "disabled";
+        record.reason = undefined;
+      }
+    }
+  }
+
   retry(id: string): void {
     const record = this.byId.get(id);
     if (!record || record.status !== "failed") return;
