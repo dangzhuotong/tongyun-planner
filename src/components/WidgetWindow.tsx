@@ -15,6 +15,8 @@ import {
   Trash2,
   Coffee,
   Calendar,
+  ChevronLeft,
+  ChevronRight,
   Info,
 } from "lucide-react";
 import type {
@@ -36,6 +38,14 @@ import { createId } from "../utils/id";
 import { getLocalDateString } from "../utils/date";
 import { shouldStartDrag } from "../utils/dragTarget";
 import { audioEngine } from "../utils/audioEngine";
+import {
+  buildWidgetCardDeck,
+  cursorAfterVisibleCardLeaves,
+  stepWidgetCard,
+  widgetCardAt,
+  widgetCardIndex,
+  widgetListFocusAction,
+} from "../utils/widgetFocusPick";
 
 interface WidgetWindowProps {
   tasks: Task[];
@@ -144,6 +154,7 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   const s = t.sidebar;
   const fn = t.floatingNote;
   const tc = t.taskCard;
+  const lv = t.listView;
   const cm = t.common;
 
   // Sync dark mode to widget window (separate webview)
@@ -175,6 +186,8 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   }, [customizationConfig?.darkMode]);
 
   const [widgetView, setWidgetView] = useState<"card" | "list" | "add" | "timer" | "notes">("card");
+  // 翻页只记在这次界面里。空指针表示沿用牌堆第一张，不写进任务库。
+  const [cardCursorId, setCardCursorId] = useState<string | null>(null);
   const [selectedWidgetNoteId, setSelectedWidgetNoteId] = useState<string | null>(null);
   const [detailTask, setDetailTask] = useState<Task | null>(null);
   const [undoToast, setUndoToast] = useState<{ taskId: string; title: string } | null>(null);
@@ -317,6 +330,19 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
     setWidgetView("timer");
   };
 
+  const handleListFocus = (task: Task) => {
+    const action = widgetListFocusAction(task, {
+      pomodoroTaskId,
+      pomodoroIsActive,
+      pomodoroIsBreak,
+    });
+    if (action.type === "open-timer") {
+      setWidgetView("timer");
+      return;
+    }
+    handleStartFocusFromCard(action.taskId, action.taskTitle);
+  };
+
   const handleCompleteWithUndo = (taskId: string) => {
     const task = tasks.find((t) => t.id === taskId);
     handleComplete(taskId);
@@ -345,7 +371,19 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
     () => tasks.filter((t) => t.category === "urgent-important"),
     [tasks],
   );
-  const displayTask = urgentTasks[0] || tasks[0];
+  const cardDeck = useMemo(() => buildWidgetCardDeck(tasks), [tasks]);
+  const resolvedCursorId =
+    cardCursorId && cardDeck.some((task) => task.id === cardCursorId) ? cardCursorId : null;
+  const displayTask = widgetCardAt(cardDeck, resolvedCursorId);
+  const cardIndex = widgetCardIndex(cardDeck, resolvedCursorId);
+
+  const showAdjacentCard = (direction: "prev" | "next") => {
+    setCardCursorId(stepWidgetCard(cardDeck, displayTask?.id, direction));
+  };
+
+  const leaveVisibleCard = (id: string) => {
+    setCardCursorId(cursorAfterVisibleCardLeaves(resolvedCursorId, id, cardDeck));
+  };
   const focusTask = useMemo(
     () =>
       pomodoroTaskId
@@ -611,7 +649,11 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                   <div
                     key={task.id}
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-[#FAF8F5]/65 border border-[#EFEBE4]/60 hover:bg-[#FAF8F5] hover:shadow-sm transition-all group"
+                    className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border transition-all group ${
+                      pomodoroTaskId === task.id && pomodoroIsActive && !pomodoroIsBreak
+                        ? "bg-[#F0F5F1] border-[#DEEAE2]"
+                        : "bg-[#FAF8F5]/65 border-[#EFEBE4]/60 hover:bg-[#FAF8F5] hover:shadow-sm"
+                    }`}
                   >
                     <button
                       onClick={() => handleCompleteWithUndo(task.id)}
@@ -657,8 +699,27 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                             : task.category === "urgent-not-important"
                               ? "bg-[#B2C8DF]"
                               : "bg-[#F5EBEB]";
+                      const focusingThis =
+                        pomodoroTaskId === task.id && pomodoroIsActive && !pomodoroIsBreak;
                       return (
-                        <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${dotClass}`} />
+                        <>
+                          <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${dotClass}`} />
+                          <button
+                            type="button"
+                            onClick={() => handleListFocus(task)}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            className={`flex-shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[8px] font-extrabold cursor-pointer transition-colors ${
+                              focusingThis
+                                ? "bg-[#F0F5F1] border-[#C4D7B2] text-[#4D7C5D]"
+                                : "bg-white border-[#EFEBE4] text-slate-500 hover:bg-[#F0F5F1] hover:text-[#4D7C5D]"
+                            }`}
+                            title={focusingThis ? s.focusing : lv.startFocus}
+                            aria-label={focusingThis ? s.focusing : lv.startFocus}
+                          >
+                            <Clock className="w-2.5 h-2.5" />
+                            <span>{focusingThis ? s.focusing : tc.focus}</span>
+                          </button>
+                        </>
                       );
                     })()}
                   </div>
@@ -1069,24 +1130,64 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
             )}
           </div>
         ) : displayTask ? (
-          /* 挂件内卡片展示 */
+          /* 挂件内卡片展示。上一张 / 下一张只改浏览指针，左滑仍走 onSnooze。 */
           <div
             data-no-drag
             onMouseDown={(e) => e.stopPropagation()}
-            className="flex-grow flex items-center justify-center w-full"
+            className="flex-grow flex flex-col items-center justify-center w-full min-h-0"
           >
-            <SwipeCard
-              key={displayTask.id}
-              task={displayTask}
-              onComplete={handleCompleteWithUndo}
-              onSnooze={handleSnooze}
-              progressPercentage={progressPercentage}
-              qColors={customizationConfig?.qColors}
-              cardBackground={customizationConfig?.cardBackground}
-              onStartFocus={handleStartFocusFromCard}
-              onToggleFavorite={handleToggleFavorite}
-              onTaskClick={setDetailTask}
-            />
+            {cardDeck.length > 1 && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="w-full flex items-center justify-between gap-1 px-0.5 pb-1 shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => showAdjacentCard("prev")}
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[#EFEBE4] bg-white text-[8px] font-extrabold text-slate-500 hover:bg-[#FAF8F5] hover:text-[#2D323A] cursor-pointer"
+                  title={w.prevCardTitle}
+                  aria-label={w.prevCardTitle}
+                >
+                  <ChevronLeft className="w-3 h-3" />
+                  <span>{w.prevCard}</span>
+                </button>
+                <span className="text-[8px] font-bold text-slate-400 tabular-nums">
+                  {w.cardPosition
+                    .replace("{current}", String(cardIndex + 1))
+                    .replace("{total}", String(cardDeck.length))}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => showAdjacentCard("next")}
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[#EFEBE4] bg-white text-[8px] font-extrabold text-slate-500 hover:bg-[#FAF8F5] hover:text-[#2D323A] cursor-pointer"
+                  title={w.nextCardTitle}
+                  aria-label={w.nextCardTitle}
+                >
+                  <span>{w.nextCard}</span>
+                  <ChevronRight className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+            <div className="flex items-center justify-center w-full min-h-0">
+              <SwipeCard
+                key={displayTask.id}
+                task={displayTask}
+                onComplete={(id) => {
+                  leaveVisibleCard(id);
+                  handleCompleteWithUndo(id);
+                }}
+                onSnooze={(id) => {
+                  leaveVisibleCard(id);
+                  handleSnooze(id);
+                }}
+                progressPercentage={progressPercentage}
+                qColors={customizationConfig?.qColors}
+                cardBackground={customizationConfig?.cardBackground}
+                onStartFocus={handleStartFocusFromCard}
+                onToggleFavorite={handleToggleFavorite}
+                onTaskClick={setDetailTask}
+              />
+            </div>
           </div>
         ) : (
           /* 任务空状态 */
