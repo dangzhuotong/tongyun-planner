@@ -20,7 +20,9 @@ pub fn validate_backup_name(file_name: &str) -> Result<(), String> {
     if file_name.is_empty()
         || file_name.len() > 128
         || !file_name.ends_with(".json")
-        || !file_name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        || !file_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
     {
         return Err("E_INVALID_BACKUP_NAME".to_string());
     }
@@ -113,7 +115,11 @@ pub fn local_backup_list(app: AppHandle, kind: String) -> Result<Vec<BackupEntry
 }
 
 #[tauri::command]
-pub fn local_backup_read(app: AppHandle, kind: String, file_name: String) -> Result<String, String> {
+pub fn local_backup_read(
+    app: AppHandle,
+    kind: String,
+    file_name: String,
+) -> Result<String, String> {
     validate_backup_kind(&kind)?;
     validate_backup_name(&file_name)?;
 
@@ -203,29 +209,65 @@ mod tests {
     fn test_validate_backup_kind() {
         assert!(validate_backup_kind("daily").is_ok());
         assert!(validate_backup_kind("conflicts").is_ok());
-        assert_eq!(validate_backup_kind("weekly").unwrap_err(), "E_INVALID_BACKUP_KIND");
-        assert_eq!(validate_backup_kind("").unwrap_err(), "E_INVALID_BACKUP_KIND");
+        assert_eq!(
+            validate_backup_kind("weekly").unwrap_err(),
+            "E_INVALID_BACKUP_KIND"
+        );
+        assert_eq!(
+            validate_backup_kind("").unwrap_err(),
+            "E_INVALID_BACKUP_KIND"
+        );
     }
 
     #[test]
     fn test_validate_backup_name() {
         assert!(validate_backup_name("2026-09-27.json").is_ok());
         assert!(validate_backup_name("backup_1.json").is_ok());
-        assert_eq!(validate_backup_name("").unwrap_err(), "E_INVALID_BACKUP_NAME");
-        assert_eq!(validate_backup_name("test.txt").unwrap_err(), "E_INVALID_BACKUP_NAME");
-        assert_eq!(validate_backup_name("../test.json").unwrap_err(), "E_INVALID_BACKUP_NAME");
-        assert_eq!(validate_backup_name("test/foo.json").unwrap_err(), "E_INVALID_BACKUP_NAME");
+        assert_eq!(
+            validate_backup_name("").unwrap_err(),
+            "E_INVALID_BACKUP_NAME"
+        );
+        assert_eq!(
+            validate_backup_name("test.txt").unwrap_err(),
+            "E_INVALID_BACKUP_NAME"
+        );
+        assert_eq!(
+            validate_backup_name("../test.json").unwrap_err(),
+            "E_INVALID_BACKUP_NAME"
+        );
+        assert_eq!(
+            validate_backup_name("test/foo.json").unwrap_err(),
+            "E_INVALID_BACKUP_NAME"
+        );
         let long_name = format!("{}.json", "a".repeat(125));
-        assert_eq!(validate_backup_name(&long_name).unwrap_err(), "E_INVALID_BACKUP_NAME");
+        assert_eq!(
+            validate_backup_name(&long_name).unwrap_err(),
+            "E_INVALID_BACKUP_NAME"
+        );
     }
 
     #[test]
     fn test_validate_backup_name_edge_cases() {
-        assert_eq!(validate_backup_name("backup 1.json").unwrap_err(), "E_INVALID_BACKUP_NAME");
-        assert_eq!(validate_backup_name("test\\foo.json").unwrap_err(), "E_INVALID_BACKUP_NAME");
-        assert_eq!(validate_backup_name("test.JSON").unwrap_err(), "E_INVALID_BACKUP_NAME");
-        assert_eq!(validate_backup_name("backup@1.json").unwrap_err(), "E_INVALID_BACKUP_NAME");
-        assert_eq!(validate_backup_name("备份.json").unwrap_err(), "E_INVALID_BACKUP_NAME");
+        assert_eq!(
+            validate_backup_name("backup 1.json").unwrap_err(),
+            "E_INVALID_BACKUP_NAME"
+        );
+        assert_eq!(
+            validate_backup_name("test\\foo.json").unwrap_err(),
+            "E_INVALID_BACKUP_NAME"
+        );
+        assert_eq!(
+            validate_backup_name("test.JSON").unwrap_err(),
+            "E_INVALID_BACKUP_NAME"
+        );
+        assert_eq!(
+            validate_backup_name("backup@1.json").unwrap_err(),
+            "E_INVALID_BACKUP_NAME"
+        );
+        assert_eq!(
+            validate_backup_name("备份.json").unwrap_err(),
+            "E_INVALID_BACKUP_NAME"
+        );
     }
 
     #[test]

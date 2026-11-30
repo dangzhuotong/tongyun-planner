@@ -1,14 +1,14 @@
 mod agent_api;
-mod sqlite_transaction;
 mod planner_portable;
-use tauri::{AppHandle, Emitter, Manager};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::menu::{Menu, MenuItem};
-use serde::{Serialize, Deserialize};
+mod sqlite_transaction;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager};
 
 mod backup;
 mod diagnostic;
@@ -47,14 +47,26 @@ fn app_quit_ready(app: AppHandle) {
 }
 
 #[tauri::command]
-fn save_local_attachment(app: AppHandle, file_name: String, bytes: Vec<u8>) -> Result<String, String> {
+fn save_local_attachment(
+    app: AppHandle,
+    file_name: String,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
     if bytes.len() > 20 * 1024 * 1024 {
         return Err("E_ATTACHMENT_TOO_LARGE".to_string());
     }
-    if file_name.is_empty() || !file_name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+    if file_name.is_empty()
+        || !file_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
         return Err("E_INVALID_ATTACHMENT_NAME".to_string());
     }
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("attachments");
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("attachments");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let target = dir.join(&file_name);
     let temporary = dir.join(format!("{}.tmp", file_name));
@@ -68,10 +80,19 @@ fn save_local_attachment(app: AppHandle, file_name: String, bytes: Vec<u8>) -> R
 
 #[tauri::command]
 fn delete_local_attachment(app: AppHandle, file_name: String) -> Result<(), String> {
-    if file_name.is_empty() || !file_name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+    if file_name.is_empty()
+        || !file_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
         return Err("E_INVALID_ATTACHMENT_NAME".to_string());
     }
-    let target = app.path().app_data_dir().map_err(|e| e.to_string())?.join("attachments").join(file_name);
+    let target = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("attachments")
+        .join(file_name);
     if target.exists() {
         std::fs::remove_file(target).map_err(|e| e.to_string())?;
     }
@@ -82,7 +103,7 @@ fn delete_local_attachment(app: AppHandle, file_name: String) -> Result<(), Stri
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct TodoSyncPayload {
     pub task_id: String,
-    pub action: String,      // 例如: "complete" (完成), "snooze" (延后), "update" (修改)
+    pub action: String, // 例如: "complete" (完成), "snooze" (延后), "update" (修改)
     pub source_window: Option<String>,
     // title/description/notes/... 全部改为 Option<String>：
     //   None    → 表示“未提供，不要变更”
@@ -144,7 +165,7 @@ fn toggle_widget(app: &AppHandle) {
             let _ = widget_window.hide();
         } else {
             let _ = widget_window.show();
-            let _ = widget_window.set_focus(); 
+            let _ = widget_window.set_focus();
         }
     }
 }
@@ -160,7 +181,8 @@ fn toggle_widget_window(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn set_widget_click_through(app: AppHandle, ignore: bool) -> Result<(), String> {
     if let Some(widget_window) = app.get_webview_window("widget") {
-        widget_window.set_ignore_cursor_events(ignore)
+        widget_window
+            .set_ignore_cursor_events(ignore)
             .map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -231,7 +253,11 @@ fn webdav_mkcol(
     if res.status().is_success() || res.status().as_u16() == 405 {
         Ok(())
     } else {
-        Err(format!("E_HTTP_{}: MKCOL failed - {}", res.status().as_u16(), res.status().canonical_reason().unwrap_or("")))
+        Err(format!(
+            "E_HTTP_{}: MKCOL failed - {}",
+            res.status().as_u16(),
+            res.status().canonical_reason().unwrap_or("")
+        ))
     }
 }
 
@@ -249,7 +275,8 @@ fn webdav_upload(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let mut req = client.put(&target_url)
+    let mut req = client
+        .put(&target_url)
         .header("Content-Type", "application/json; charset=utf-8")
         .body(content);
 
@@ -262,7 +289,11 @@ fn webdav_upload(
     let res = req.send().map_err(|e| e.to_string())?;
 
     if !res.status().is_success() {
-        return Err(format!("E_HTTP_{}: Upload failed - {}", res.status().as_u16(), res.status().canonical_reason().unwrap_or("")));
+        return Err(format!(
+            "E_HTTP_{}: Upload failed - {}",
+            res.status().as_u16(),
+            res.status().canonical_reason().unwrap_or("")
+        ));
     }
 
     Ok(())
@@ -297,7 +328,11 @@ fn webdav_download(
     }
 
     if !res.status().is_success() {
-        return Err(format!("E_HTTP_{}: {}", res.status().as_u16(), res.status().canonical_reason().unwrap_or("")));
+        return Err(format!(
+            "E_HTTP_{}: {}",
+            res.status().as_u16(),
+            res.status().canonical_reason().unwrap_or("")
+        ));
     }
 
     res.text().map_err(|e| e.to_string())
@@ -324,7 +359,8 @@ fn webdav_upload_binary(
         .decode(&content_base64)
         .map_err(|e| format!("Base64 decode error: {}", e))?;
 
-    let mut req = client.put(&target_url)
+    let mut req = client
+        .put(&target_url)
         .header("Content-Type", &content_type)
         .body(bytes);
 
@@ -409,7 +445,9 @@ fn webdav_delete(
 // ── 本地文件操作 (App Data Directory) ──
 
 fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path().app_data_dir().map_err(|e| format!("Cannot get app data dir: {}", e))
+    app.path()
+        .app_data_dir()
+        .map_err(|e| format!("Cannot get app data dir: {}", e))
 }
 
 fn ensure_tongyun_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -516,7 +554,11 @@ fn fetch_rss(url: String) -> Result<String, String> {
         .map_err(|e| format!("E_NETWORK: {}", e))?;
 
     if !res.status().is_success() {
-        return Err(format!("E_HTTP_{}: {}", res.status().as_u16(), res.status().canonical_reason().unwrap_or("")));
+        return Err(format!(
+            "E_HTTP_{}: {}",
+            res.status().as_u16(),
+            res.status().canonical_reason().unwrap_or("")
+        ));
     }
 
     res.text().map_err(|e| e.to_string())
@@ -563,7 +605,13 @@ fn fetch_image_base64(url: String, referer: Option<String>) -> Result<String, St
 
 // 8. AI API 代理命令：异步 HTTP 请求到任意 AI 端点，不阻塞 UI
 #[tauri::command]
-async fn ai_proxy(url: String, method: String, headers: std::collections::HashMap<String, String>, body: Option<String>, timeout_secs: Option<u64>) -> Result<String, String> {
+async fn ai_proxy(
+    url: String,
+    method: String,
+    headers: std::collections::HashMap<String, String>,
+    body: Option<String>,
+    timeout_secs: Option<u64>,
+) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(timeout_secs.unwrap_or(30)))
         .build()
@@ -610,8 +658,10 @@ fn read_pipeline_home_files() -> PipelineHomeFiles {
         return files;
     }
     files.pipeline_dsn = read_capped(&dir.join("pipeline.dsn"));
-    files.pipeline_json = read_capped(&dir.join("pipeline.json")).and_then(|text| project_pipeline_json(&text));
-    files.config_json = read_capped(&dir.join("config.json")).and_then(|text| project_pipeline_json(&text));
+    files.pipeline_json =
+        read_capped(&dir.join("pipeline.json")).and_then(|text| project_pipeline_json(&text));
+    files.config_json =
+        read_capped(&dir.join("config.json")).and_then(|text| project_pipeline_json(&text));
     files.env_file = read_capped(&dir.join(".env")).and_then(|text| project_env(&text));
     if files.remote_dsn_from_env.is_none() {
         if let Some(text) = read_capped(&dir.join("planner").join("remote.env"))
@@ -770,19 +820,21 @@ fn destroy_external_player(app: &AppHandle) {
 }
 
 fn open_external_player(app: &AppHandle, target: &str) -> Result<(), String> {
-    let parsed = target
-        .parse()
-        .map_err(|_| "E_PLAYER_URL".to_string())?;
+    let parsed = target.parse().map_err(|_| "E_PLAYER_URL".to_string())?;
     let generation = PLAYER_GEN.load(Ordering::SeqCst).saturating_add(1);
     PLAYER_GEN.store(generation, Ordering::SeqCst);
-    let mut builder = tauri::WebviewWindowBuilder::new(app, EXTERNAL_PLAYER_LABEL, tauri::WebviewUrl::External(parsed))
-        .title("外部白噪音")
-        .inner_size(420.0, 280.0)
-        .resizable(true)
-        .always_on_top(true)
-        .focused(false)
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-        .on_navigation(|url| url.scheme() == "https" || url.scheme() == "about");
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        app,
+        EXTERNAL_PLAYER_LABEL,
+        tauri::WebviewUrl::External(parsed),
+    )
+    .title("外部白噪音")
+    .inner_size(420.0, 280.0)
+    .resizable(true)
+    .always_on_top(true)
+    .focused(false)
+    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+    .on_navigation(|url| url.scheme() == "https" || url.scheme() == "about");
     if let Ok(dir) = app.path().app_data_dir() {
         builder = builder.data_directory(dir.join("external-player-webview"));
     }
@@ -870,7 +922,8 @@ fn planner_context() -> tauri::Context<tauri::Wry> {
         let mut context = context;
         // Keep development acceptance WebViews in a separate WebKit data store.
         if let Ok(id) = std::env::var("TONGYUN_PLANNER_ACCEPTANCE_WEBVIEW_STORE") {
-            let id = uuid::Uuid::parse_str(&id).expect("invalid Planner acceptance WebView store UUID");
+            let id =
+                uuid::Uuid::parse_str(&id).expect("invalid Planner acceptance WebView store UUID");
             for window in &mut context.config_mut().app.windows {
                 window.data_store_identifier = Some(*id.as_bytes());
             }
@@ -944,10 +997,20 @@ pub fn run() {
         .setup(|app| {
             // 创建托盘菜单项
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
-            let toggle_widget_item = MenuItem::with_id(app, "toggle_widget", "显示/隐藏挂件", true, None::<&str>)?;
-            let toggle_lock_item = MenuItem::with_id(app, "toggle_lock", "锁定/解锁挂件", true, None::<&str>)?;
+            let toggle_widget_item =
+                MenuItem::with_id(app, "toggle_widget", "显示/隐藏挂件", true, None::<&str>)?;
+            let toggle_lock_item =
+                MenuItem::with_id(app, "toggle_lock", "锁定/解锁挂件", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 橦云手帐", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &toggle_widget_item, &toggle_lock_item, &quit_item])?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &show_item,
+                    &toggle_widget_item,
+                    &toggle_lock_item,
+                    &quit_item,
+                ],
+            )?;
 
             // 构建系统托盘图标
             let _tray = TrayIconBuilder::new()
@@ -955,16 +1018,17 @@ pub fn run() {
                 .tooltip("橦云手帐 - 四象限待办管理")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| {
-                    match event.id.as_ref() {
-                        "show" => {
-                            restore_main_window(app);
-                        }
-                        "toggle_widget" => {
-                            toggle_widget(app);
-                        }
-                        "toggle_lock" => {
-                            let _ = app.emit("todo-sync-event", TodoSyncPayload {
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        restore_main_window(app);
+                    }
+                    "toggle_widget" => {
+                        toggle_widget(app);
+                    }
+                    "toggle_lock" => {
+                        let _ = app.emit(
+                            "todo-sync-event",
+                            TodoSyncPayload {
                                 task_id: "widget_lock".to_string(),
                                 action: "toggle_lock_from_tray".to_string(),
                                 source_window: Some("tray".to_string()),
@@ -975,13 +1039,13 @@ pub fn run() {
                                 due_date: None,
                                 due_time: None,
                                 timestamp: 0,
-                            });
-                        }
-                        "quit" => {
-                            request_quit(app);
-                        }
-                        _ => {}
+                            },
+                        );
                     }
+                    "quit" => {
+                        request_quit(app);
+                    }
+                    _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     // 左键单击托盘图标 → 恢复主窗口
@@ -1011,7 +1075,9 @@ pub fn run() {
                     if let Some(widget) = window.app_handle().get_webview_window("widget") {
                         let _ = widget.hide();
                     }
-                    let _ = window.app_handle().emit_to("main", "tongyun-main-hidden", ());
+                    let _ = window
+                        .app_handle()
+                        .emit_to("main", "tongyun-main-hidden", ());
                 }
             }
         })
@@ -1121,7 +1187,8 @@ mod tests {
         };
 
         let clear_json = serde_json::to_string(&payload_clear).expect("serialize payload clear");
-        let de_clear: TodoSyncPayload = serde_json::from_str(&clear_json).expect("deserialize payload clear");
+        let de_clear: TodoSyncPayload =
+            serde_json::from_str(&clear_json).expect("deserialize payload clear");
         assert_eq!(de_clear.title.as_deref(), Some(""));
         assert_eq!(de_clear.description.as_deref(), Some(""));
         assert_eq!(de_clear.due_date.as_deref(), Some(""));
@@ -1135,8 +1202,12 @@ mod tests {
         assert!(external_player_url_allowed(
             "https://player.bilibili.com/player.html?bvid=BV1GJ411x7h7&autoplay=1"
         ));
-        assert!(!external_player_url_allowed("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
-        assert!(!external_player_url_allowed("https://evil.example/embed/dQw4w9WgXcQ"));
+        assert!(!external_player_url_allowed(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        ));
+        assert!(!external_player_url_allowed(
+            "https://evil.example/embed/dQw4w9WgXcQ"
+        ));
         assert!(!external_player_url_allowed("file:///tmp/player.html"));
         assert!(!external_player_url_allowed(
             "https://user:pass@www.youtube.com/embed/dQw4w9WgXcQ"

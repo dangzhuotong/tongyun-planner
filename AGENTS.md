@@ -20,10 +20,11 @@
 
 | 目的 | 命令及工作目录 | 来源 | 前提 | 成功条件 |
 | :--- | :--- | :--- | :--- | :--- |
-| **全量检查** | `npm run check` (根目录) | `package.json` | Node 18+, Rust 1.77+ | TypeScript、Vitest、Cargo Check 均为 0 错误 |
+| **全量检查** | `npm run check` (根目录) | `package.json` | Node 18+；Rust 由根目录 `rust-toolchain.toml` 指定 | TypeScript、Vitest、Cargo Check 均为 0 错误 |
 | **类型检查** | `npm run typecheck` (根目录) | `package.json` | 依赖已安装 | `tsc --noEmit` 零报错 |
 | **单元测试** | `npm test` (根目录) | `package.json` | Vitest 就绪 | 全部用例 PASS，执行时间 < 1s |
-| **Rust 编译** | `npm run check:rust` (根目录) | `package.json` | Rust 工具链就绪 | `cargo check` 无错误退出 |
+| **Rust 编译** | `npm run check:rust` (根目录) | `package.json` | rustup 按 `rust-toolchain.toml` 安装工具链 | `cargo check` 无错误退出 |
+| **Rust 格式** | `npm run check:rustfmt` (根目录) | `package.json` | 同上，组件含 rustfmt | `cargo fmt --check` 无差异 |
 | **代码格式化** | `npm run format` (根目录) | `package.json` | Prettier | 自动格式化 src 下文件 |
 | **代码规范检查** | `npm run lint` (根目录) | `package.json` | ESLint | 检查代码潜在语法与 React Hook 问题 |
 | **本地开发** | `npm run dev` / `npm run tauri dev` | `package.json` | 本地环境 | 启动本地服务与 Tauri 窗口 |

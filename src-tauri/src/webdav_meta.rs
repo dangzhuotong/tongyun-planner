@@ -728,7 +728,10 @@ mod tests {
         let de_file: WebDavFile = serde_json::from_str(&file_json).expect("deserialize file");
         assert_eq!(de_file.content, r#"{"tasks":[]}"#);
         assert_eq!(de_file.etag.as_deref(), Some("\"etag-xyz\""));
-        assert_eq!(de_file.last_modified.as_deref(), Some("Sun, 27 Sep 2026 12:00:00 GMT"));
+        assert_eq!(
+            de_file.last_modified.as_deref(),
+            Some("Sun, 27 Sep 2026 12:00:00 GMT")
+        );
     }
 
     fn decode_basic_auth(request: &reqwest::Request) -> String {
@@ -794,10 +797,7 @@ mod tests {
         );
         let request = builder.build().expect("build request");
         assert_eq!(
-            request
-                .headers()
-                .get("Depth")
-                .and_then(|v| v.to_str().ok()),
+            request.headers().get("Depth").and_then(|v| v.to_str().ok()),
             Some("0")
         );
         assert_eq!(decode_basic_auth(&request), "dave:pw");

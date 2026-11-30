@@ -96,7 +96,9 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
   const consumedPlaySignalRef = useRef<number | null>(null);
   const onStartExternalRef = useRef(onStartExternal);
   const onStopExternalRef = useRef(onStopExternal);
+  // eslint-disable-next-line react-hooks/refs -- latest callback for async listeners
   onStartExternalRef.current = onStartExternal;
+  // eslint-disable-next-line react-hooks/refs -- latest callback for async listeners
   onStopExternalRef.current = onStopExternal;
 
   const moveTo = useCallback((next: WindowPosition) => {
@@ -145,6 +147,7 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
     const targetId = activeId ?? (links.length > 0 ? links[0].id : null);
     if (!targetId) return;
     if (activeId !== targetId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- consume a one-shot play signal
       setActiveId(targetId);
       saveCustomNoiseActiveId(targetId);
     }
