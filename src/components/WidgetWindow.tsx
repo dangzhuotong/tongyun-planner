@@ -18,7 +18,6 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
-  Info,
 } from "lucide-react";
 import type {
   Task,
@@ -760,40 +759,31 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
             onPointerDown={(e) => e.stopPropagation()}
             className="w-full h-full min-h-0 overflow-hidden flex flex-col items-center justify-center py-1 text-slate-700"
           >
-            <div className="w-full flex flex-col items-center gap-1.5 min-h-0">
-              <div className="text-[9px] font-medium text-[#A34E36] tracking-wider uppercase leading-none">
-                {pomodoroIsBreak ? s.breakMode : s.focusMode}
-                <span className="text-slate-400 font-medium normal-case tracking-wide">
-                  {" · "}
-                  {w.pomodoroSession.replace("{count}", String(pomodoroSessionCount))}
-                </span>
-              </div>
-
-              {/* 当前专注任务卡片 */}
+            <div className="w-full flex flex-col items-center gap-2 min-h-0">
+              {/* 当前专注任务卡片：收瘦，标题最多两行 */}
               {focusTask && (
-                <div className="w-full bg-white/70 border border-[#EFEBE4] rounded-xl px-2.5 py-1.5 shadow-sm flex items-start gap-2">
+                <div className="w-full max-w-[220px] bg-white/55 border border-[#EFEBE4]/80 rounded-lg px-2 py-1 flex items-start gap-1.5">
                   <div className="min-w-0 flex-1">
                     <p className="text-[10px] font-medium text-[#2D323A] leading-tight line-clamp-2 break-words">
                       {focusTask.title}
                     </p>
                     {focusTask.description && (
-                      <p className="text-[8px] text-slate-500 truncate mt-0.5 font-medium">
+                      <p className="text-[8px] text-slate-400 truncate leading-tight font-medium">
                         {focusTask.description}
                       </p>
                     )}
                   </div>
                   <button
                     onClick={() => setDetailTask(focusTask)}
-                    className="flex-shrink-0 px-1.5 py-0.5 rounded border border-[#EFEBE4] bg-white hover:bg-[#EEEAF5] hover:text-[#7C5D9E] text-slate-500 font-extrabold text-[8px] cursor-pointer transition-colors"
+                    className="flex-shrink-0 mt-px text-[8px] leading-none text-slate-400 hover:text-[#7C5D9E] cursor-pointer transition-colors"
                     title={tc.detail}
                   >
-                    <Info className="w-2.5 h-2.5 inline mr-0.5" />
                     {tc.detail}
                   </button>
                 </div>
               )}
 
-              {/* 倒计时圆圈：缩小到 96px，加减按钮放圈外 */}
+              {/* 倒计时圆圈：128px，番茄数在圈内，加减按钮放圈外 */}
               <div className="flex items-center gap-2">
                 {!pomodoroIsActive && (
                   <button
@@ -834,30 +824,30 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                   </button>
                 )}
 
-                <div className="w-24 h-24 rounded-full flex flex-col items-center justify-center relative bg-white/60">
+                <div className="w-32 h-32 rounded-full border-4 border-[#FAF8F5] flex flex-col items-center justify-center relative shadow-sm bg-white/60">
                   <svg className="absolute inset-0 w-full h-full -rotate-90">
                     <circle
-                      cx="48"
-                      cy="48"
-                      r="42"
+                      cx="64"
+                      cy="64"
+                      r="58"
                       className="stroke-[#EFEBE4]"
-                      strokeWidth="3"
+                      strokeWidth="4"
                       fill="transparent"
                     />
                     <circle
-                      cx="48"
-                      cy="48"
-                      r="42"
+                      cx="64"
+                      cy="64"
+                      r="58"
                       className={`transition-all duration-1000 ease-linear ${
                         pomodoroIsBreak ? "stroke-[#C4D7B2]" : "stroke-[#E8A0BF]"
                       }`}
-                      strokeWidth="3"
+                      strokeWidth="4"
                       fill="transparent"
-                      strokeDasharray={(2 * Math.PI * 42).toString()}
+                      strokeDasharray={(2 * Math.PI * 58).toString()}
                       strokeDashoffset={(
                         2 *
                         Math.PI *
-                        42 *
+                        58 *
                         (1 -
                           pomodoroTimeLeft /
                             (pomodoroIsBreak ? breakDuration * 60 : focusDuration * 60))
@@ -879,7 +869,7 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                         if (e.key === "Escape") setWidgetEditingMinutes(null);
                       }}
                       autoFocus
-                      className="w-14 text-lg font-medium font-mono text-[#2D323A] bg-transparent border-b-2 border-[#4D7C5D] outline-none text-center z-10"
+                      className="w-20 text-2xl font-medium font-mono text-[#2D323A] bg-transparent border-b-2 border-[#4D7C5D] outline-none text-center z-10"
                     />
                   ) : (
                     <span
@@ -887,7 +877,7 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                         !pomodoroIsActive &&
                         setWidgetEditingMinutes(String(Math.floor(pomodoroTimeLeft / 60)))
                       }
-                      className={`text-lg font-medium font-mono text-[#2D323A] z-10 ${!pomodoroIsActive ? "cursor-pointer hover:text-[#4D7C5D] transition-colors" : ""}`}
+                      className={`text-2xl font-medium font-mono leading-none text-[#2D323A] z-10 ${!pomodoroIsActive ? "cursor-pointer hover:text-[#4D7C5D] transition-colors" : ""}`}
                     >
                       {Math.floor(pomodoroTimeLeft / 60)
                         .toString()
@@ -895,6 +885,9 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                       :{(pomodoroTimeLeft % 60).toString().padStart(2, "0")}
                     </span>
                   )}
+                  <span className="text-[8px] text-slate-400 font-medium mt-1 z-10">
+                    {w.pomodoroSession.replace("{count}", String(pomodoroSessionCount))}
+                  </span>
                 </div>
 
                 {!pomodoroIsActive && (
@@ -997,6 +990,11 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
               </div>
+              <p className="text-[8px] leading-none text-slate-400 font-medium">
+                {w.todayPomos.replace("{count}", String(todayPomodoros))}
+                {" · "}
+                {w.todayMinutes.replace("{min}", String(todayFocusMinutes))}
+              </p>
             </div>
           </div>
         ) : widgetView === "notes" ? (
@@ -1228,102 +1226,83 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
       )}
 
       {/* 底部 Tab 导航 */}
-      <div
-        className={`w-full border-t border-slate-200 flex flex-col pointer-events-auto shrink-0 ${
-          widgetView === "timer" ? "pt-1.5 gap-1" : "pt-2"
-        }`}
-      >
-        {widgetView === "timer" && (
-          <div
-            data-tauri-drag-region
-            className="flex items-center justify-center gap-2 text-[8px] text-slate-500 font-medium cursor-move"
+      <div className="w-full pt-2 border-t border-slate-200 flex items-center justify-between pointer-events-auto shrink-0">
+        <div
+          data-tauri-drag-region
+          className="text-[8px] text-slate-500 font-extrabold uppercase tracking-wider cursor-move py-1 pr-3"
+        >
+          {w.taskCount.replace("{count}", String(tasks.length))}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={() => setWidgetView("card")}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`p-1.5 rounded-lg transition-all border cursor-pointer ${
+              widgetView === "card"
+                ? "bg-[#FCF2F0]/80 text-[#A34E36] border-[#F5DFDB]"
+                : "text-slate-400 hover:text-slate-600 border-transparent"
+            }`}
+            title={w.viewCard}
           >
-            <span className="bg-[#F0F5F1]/80 border border-[#DEEAE2] px-2 py-0.5 rounded-full">
-              {w.todayPomos.replace("{count}", String(todayPomodoros))}
-            </span>
-            <span className="bg-[#FAF5ED]/80 border border-[#EFE5D3] px-2 py-0.5 rounded-full">
-              {w.todayMinutes.replace("{min}", String(todayFocusMinutes))}
-            </span>
-          </div>
-        )}
-        <div className="flex items-center justify-between">
-          <div
-            data-tauri-drag-region
-            className="text-[8px] text-slate-500 font-extrabold uppercase tracking-wider cursor-move py-1 pr-3"
+            <Layers className="w-3 h-3" />
+          </button>
+          <button
+            onClick={() => setWidgetView("list")}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`p-1.5 rounded-lg transition-all border cursor-pointer ${
+              widgetView === "list"
+                ? "bg-[#FCF2F0]/80 text-[#A34E36] border-[#F5DFDB]"
+                : "text-slate-400 hover:text-slate-600 border-transparent"
+            }`}
+            title={w.viewList}
           >
-            {w.taskCount.replace("{count}", String(tasks.length))}
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() => setWidgetView("card")}
-              onPointerDown={(e) => e.stopPropagation()}
-              className={`p-1.5 rounded-lg transition-all border cursor-pointer ${
-                widgetView === "card"
-                  ? "bg-[#FCF2F0]/80 text-[#A34E36] border-[#F5DFDB]"
-                  : "text-slate-400 hover:text-slate-600 border-transparent"
-              }`}
-              title={w.viewCard}
-            >
-              <Layers className="w-3 h-3" />
-            </button>
-            <button
-              onClick={() => setWidgetView("list")}
-              onPointerDown={(e) => e.stopPropagation()}
-              className={`p-1.5 rounded-lg transition-all border cursor-pointer ${
-                widgetView === "list"
-                  ? "bg-[#FCF2F0]/80 text-[#A34E36] border-[#F5DFDB]"
-                  : "text-slate-400 hover:text-slate-600 border-transparent"
-              }`}
-              title={w.viewList}
-            >
-              <ListTodo className="w-3 h-3" />
-            </button>
-            <button
-              onClick={() => setWidgetView("timer")}
-              onPointerDown={(e) => e.stopPropagation()}
-              className={`p-1.5 rounded-lg transition-all border cursor-pointer ${
-                widgetView === "timer"
-                  ? "bg-[#FCF2F0]/80 text-[#A34E36] border-[#F5DFDB]"
-                  : "text-slate-400 hover:text-slate-600 border-transparent"
-              }`}
-              title={w.viewTimer}
-            >
-              <Clock className="w-3 h-3" />
-            </button>
-            <button
-              onClick={() => {
-                setWidgetView("notes");
-                setSelectedWidgetNoteId(null);
-              }}
-              onPointerDown={(e) => e.stopPropagation()}
-              className={`p-1.5 rounded-lg transition-all border cursor-pointer ${
-                widgetView === "notes"
-                  ? "bg-[#FCF2F0]/80 text-[#A34E36] border-[#F5DFDB]"
-                  : "text-slate-400 hover:text-slate-600 border-transparent"
-              }`}
-              title={w.viewNotes}
-            >
-              <StickyNote className="w-3 h-3" />
-            </button>
-            <button
-              onClick={() => setWidgetView("add")}
-              onPointerDown={(e) => e.stopPropagation()}
-              className={`p-1.5 rounded-lg transition-all border cursor-pointer ${
-                widgetView === "add"
-                  ? "bg-[#FCF2F0]/80 text-[#A34E36] border-[#F5DFDB]"
-                  : "text-slate-400 hover:text-slate-600 border-transparent"
-              }`}
-              title={w.viewAdd}
-            >
-              <Plus className="w-3 h-3" />
-            </button>
-          </div>
-          <div
-            data-tauri-drag-region
-            className="text-[8px] text-slate-500 font-extrabold cursor-move py-1 pl-3"
+            <ListTodo className="w-3 h-3" />
+          </button>
+          <button
+            onClick={() => setWidgetView("timer")}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`p-1.5 rounded-lg transition-all border cursor-pointer ${
+              widgetView === "timer"
+                ? "bg-[#FCF2F0]/80 text-[#A34E36] border-[#F5DFDB]"
+                : "text-slate-400 hover:text-slate-600 border-transparent"
+            }`}
+            title={w.viewTimer}
           >
-            {w.progressPercent.replace("{pct}", String(progressPercentage))}
-          </div>
+            <Clock className="w-3 h-3" />
+          </button>
+          <button
+            onClick={() => {
+              setWidgetView("notes");
+              setSelectedWidgetNoteId(null);
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`p-1.5 rounded-lg transition-all border cursor-pointer ${
+              widgetView === "notes"
+                ? "bg-[#FCF2F0]/80 text-[#A34E36] border-[#F5DFDB]"
+                : "text-slate-400 hover:text-slate-600 border-transparent"
+            }`}
+            title={w.viewNotes}
+          >
+            <StickyNote className="w-3 h-3" />
+          </button>
+          <button
+            onClick={() => setWidgetView("add")}
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`p-1.5 rounded-lg transition-all border cursor-pointer ${
+              widgetView === "add"
+                ? "bg-[#FCF2F0]/80 text-[#A34E36] border-[#F5DFDB]"
+                : "text-slate-400 hover:text-slate-600 border-transparent"
+            }`}
+            title={w.viewAdd}
+          >
+            <Plus className="w-3 h-3" />
+          </button>
+        </div>
+        <div
+          data-tauri-drag-region
+          className="text-[8px] text-slate-500 font-extrabold cursor-move py-1 pl-3"
+        >
+          {w.progressPercent.replace("{pct}", String(progressPercentage))}
         </div>
       </div>
       {detailTask && (
