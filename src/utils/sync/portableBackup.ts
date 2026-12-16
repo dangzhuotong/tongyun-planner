@@ -19,7 +19,7 @@ const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MANIFEST = "planner.json";
 export const PORTABLE_RESTORED = "tongyun-portable-restored";
 const member = /^media\/[0-9]+$/;
-const taskPath = /^attachments\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[^/\\\x00-\x1f]+$/;
+const taskPath = /^attachments\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[^/\\]+$/;
 
 interface BackupData {
   format: string;
@@ -62,6 +62,7 @@ async function attachmentBytes(attachment: Attachment, journal: boolean) {
   if (!journal) {
     if (
       !taskPath.test(attachment.path) ||
+      Array.from(attachment.path).some((char) => char.charCodeAt(0) < 32) ||
       attachment.path.split("/").some((part) => part === "." || part === "..")
     )
       return null;

@@ -55,7 +55,19 @@ export function AgentSettingsPanel() {
 
   const refresh = async () => setSettings(await invoke<Settings>("agent_api_settings"));
   useEffect(() => {
-    if (isDesktopRuntime()) void refresh().catch((err) => setError(String(err)));
+    if (!isDesktopRuntime()) return;
+    let cancelled = false;
+    void invoke<Settings>("agent_api_settings").then(
+      (next) => {
+        if (!cancelled) setSettings(next);
+      },
+      (err) => {
+        if (!cancelled) setError(String(err));
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
   }, []);
   if (!isDesktopRuntime())
     return (
