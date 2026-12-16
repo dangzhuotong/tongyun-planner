@@ -745,6 +745,14 @@ fn planner_context() -> tauri::Context<tauri::Wry> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if external_player::is_player_process() {
+        // 播放器模式绝不能继续初始化手帐，即使启动失败。
+        if external_player::run_player().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+
     tauri::Builder::default()
         // 注册 Opener 插件
         .plugin(tauri_plugin_opener::init())
@@ -858,6 +866,7 @@ pub fn run() {
                 })
                 .build(app)?;
 
+            external_player::install(app.handle())?;
             agent_api::start(app.handle().clone());
             Ok(())
         })
@@ -874,10 +883,6 @@ pub fn run() {
                         let _ = widget.hide();
                     }
                     let _ = window.app_handle().emit_to("main", "tongyun-main-hidden", ());
-                } else if window.label() == external_player::LABEL {
-                    // 系统关闭按钮不能走默认同步销毁，否则外部页卡住时会拖死整条界面线程。
-                    api.prevent_close();
-                    external_player::request_user_close(window.app_handle());
                 }
             }
         })

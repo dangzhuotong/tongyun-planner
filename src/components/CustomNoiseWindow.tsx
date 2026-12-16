@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { ExternalLink, GripVertical, Link2, Plus, Radio, Trash2, X } from "lucide-react";
 import { useTranslation } from "../i18n/LanguageContext";
-import { listenExternalPlayerClosed, setExternalPlayerUrl } from "../utils/externalPlayer";
+import { setExternalPlayerUrl } from "../utils/externalPlayer";
 import { openExternal } from "../utils/openExternal";
 import {
   appendCustomNoiseLink,
@@ -238,39 +238,18 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
   const externalEmbedUrl =
     activeLink && activeLink.kind !== "media" ? activeLink.embedUrl : null;
 
-  // YouTube / B 站放到独立窗口。主 WebView 不再挂第三方页面，页面卡死也不会冻住主界面。
+  // 直链由当前页面的原生媒体标签播放，只需停掉之前的小窗。
   useEffect(() => {
-    let cancelled = false;
-    void setExternalPlayerUrl(externalEmbedUrl).catch((error) => {
-      if (!cancelled) console.warn("[noise] external player", error);
+    void setExternalPlayerUrl(externalEmbedUrl, () => {
+      setActiveId(null);
+      saveCustomNoiseActiveId(null);
+      onStopExternalRef.current?.();
     });
-    return () => {
-      cancelled = true;
-    };
   }, [externalEmbedUrl]);
 
   useEffect(() => {
     return () => {
       void setExternalPlayerUrl(null);
-    };
-  }, []);
-
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let cancelled = false;
-    void listenExternalPlayerClosed(() => {
-      setActiveId(null);
-      saveCustomNoiseActiveId(null);
-      onStopExternalRef.current?.();
-    })
-      .then((stop) => {
-        if (cancelled) stop();
-        else unlisten = stop;
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-      unlisten?.();
     };
   }, []);
 
