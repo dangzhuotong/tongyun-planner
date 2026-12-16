@@ -4,6 +4,10 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{self, Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{
+    atomic::{AtomicU8, Ordering},
+    Arc,
+};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,10 +16,13 @@ use tauri::{AppHandle, Emitter, Manager};
 use wry::http::{header::REFERER, HeaderMap, HeaderValue};
 
 const PLAYER_FLAG: &str = "--external-noise-player";
+// 管道首行传启动参数，后续单字节 0..=100 是百分比音量，255 唤起窗口。
+const SHOW: u8 = 255;
 const PLAYER_DIR: &str = "external-player-webview";
 
 #[derive(Serialize, Deserialize)]
 struct Launch {
+    volume: u8,
     url: String,
     identifier: String,
     data_dir: PathBuf,
@@ -26,7 +33,26 @@ struct Request {
     url: Option<String>,
 }
 
-pub(crate) struct Player(Sender<Request>);
+pub(crate) struct Player {
+    requests: Sender<Request>,
+    volume: Arc<AtomicU8>,
+}
+
+#[tauri::command]
+pub(crate) fn set_external_player_volume(
+    window: tauri::WebviewWindow,
+    player: tauri::State<'_, Player>,
+    volume: f64,
+) -> Result<(), &'static str> {
+    if window.label() != "main" || !volume.is_finite() {
+        return Err("E_PLAYER_VOLUME");
+    }
+    player.volume.store(
+        (volume.clamp(0., 1.) * 100.).round() as u8,
+        Ordering::Relaxed,
+    );
+    Ok(())
+}
 
 /// 只有主界面能选音源。命令只校验、入队，绝不在界面线程上等待进程。
 #[tauri::command]
@@ -44,7 +70,7 @@ pub(crate) fn set_external_player(
         return Err("E_PLAYER_URL");
     }
     player
-        .0
+        .requests
         .send(Request {
             id: request_id,
             url,
@@ -55,12 +81,15 @@ pub(crate) fn set_external_player(
 pub(crate) fn install(app: &AppHandle) -> io::Result<()> {
     let (tx, rx) = mpsc::channel();
     let handle = app.clone();
+    let volume = Arc::new(AtomicU8::new(35));
+    let desired_volume = volume.clone();
     thread::Builder::new()
         .name("external-player".into())
         .spawn(move || {
             supervise(
                 rx,
-                |url| {
+                &desired_volume,
+                |url, volume| {
                     let dir = handle
                         .path()
                         .app_data_dir()
@@ -70,6 +99,7 @@ pub(crate) fn install(app: &AppHandle) -> io::Result<()> {
                     launch(
                         Command::new(std::env::current_exe()?).arg(PLAYER_FLAG),
                         &Launch {
+                            volume,
                             url: url.into(),
                             identifier: handle.config().identifier.clone(),
                             data_dir: dir,
@@ -77,17 +107,24 @@ pub(crate) fn install(app: &AppHandle) -> io::Result<()> {
                     )
                 },
                 |id, error| {
-                    if let Some(error) = error {
+                    if let Some(ref error) = error {
                         let _ = crate::diagnostic::append_log(
                             &handle,
                             &format!("external player: {error}"),
                         );
                     }
-                    let _ = handle.emit_to("main", "external-player-closed", id);
+                    let _ = handle.emit_to(
+                        "main",
+                        "external-player-closed",
+                        serde_json::json!({ "requestId": id, "failed": error.is_some() }),
+                    );
                 },
             );
         })?;
-    app.manage(Player(tx));
+    app.manage(Player {
+        requests: tx,
+        volume,
+    });
     Ok(())
 }
 
@@ -129,6 +166,7 @@ fn stop(child: &mut Child) -> io::Result<()> {
 }
 
 struct Playing {
+    volume: u8,
     id: u64,
     url: String,
     child: Child,
@@ -150,7 +188,8 @@ fn newest(first: Request, requests: &Receiver<Request>) -> Request {
 /// 唯一拥有子进程的线程。先回收再切换；只有自然关闭或异常退出才回传当前请求号。
 fn supervise(
     rx: Receiver<Request>,
-    mut spawn: impl FnMut(&str) -> io::Result<Child>,
+    volume: &AtomicU8,
+    mut spawn: impl FnMut(&str, u8) -> io::Result<Child>,
     mut closed: impl FnMut(u64, Option<String>),
 ) {
     let mut active: Option<Playing> = None;
@@ -172,7 +211,20 @@ fn supervise(
             Err(RecvTimeoutError::Timeout) => {
                 let current = active.as_mut().unwrap();
                 let error = match current.child.try_wait() {
-                    Ok(None) => continue,
+                    Ok(None) => {
+                        // 只转发滑块最新值，不让调音量抢占关闭请求或重新启动播放器。
+                        let desired = volume.load(Ordering::Relaxed);
+                        if current.volume != desired
+                            && current
+                                .child
+                                .stdin
+                                .as_mut()
+                                .is_some_and(|pipe| pipe.write_all(&[desired]).is_ok())
+                        {
+                            current.volume = desired;
+                        }
+                        continue;
+                    }
                     Ok(Some(status)) => match status.code() {
                         Some(0) => None,
                         Some(1) => Some("window or WebView creation failed".into()),
@@ -203,7 +255,7 @@ fn supervise(
                     .child
                     .stdin
                     .as_mut()
-                    .is_some_and(|pipe| pipe.write_all(b"S").is_ok())
+                    .is_some_and(|pipe| pipe.write_all(&[SHOW]).is_ok())
             {
                 old.id = request.id;
                 active = Some(old);
@@ -218,9 +270,11 @@ fn supervise(
             latest_id = request.id;
         }
         if let Some(url) = request.url {
-            match spawn(&url) {
+            let volume = volume.load(Ordering::Relaxed);
+            match spawn(&url, volume) {
                 Ok(child) => {
                     active = Some(Playing {
+                        volume,
                         id: request.id,
                         url,
                         child,
@@ -289,6 +343,8 @@ pub(crate) fn is_player_process() -> bool {
 }
 
 enum PlayerEvent {
+    Volume(u8),
+    PageLoaded,
     Show,
     Ping(Sender<()>),
 }
@@ -328,9 +384,12 @@ pub(crate) fn run_player() -> Result<(), Box<dyn std::error::Error>> {
     thread::spawn(move || {
         let mut byte = [0];
         while io::stdin().read_exact(&mut byte).is_ok() {
-            if byte == *b"S" {
-                let _ = control.send_event(PlayerEvent::Show);
-            }
+            let event = match byte[0] {
+                SHOW => PlayerEvent::Show,
+                volume @ 0..=100 => PlayerEvent::Volume(volume),
+                _ => continue,
+            };
+            let _ = control.send_event(event);
         }
         // 父进程停止、切换或意外退出。此进程没有手帐数据需要写回。
         process::exit(0);
@@ -356,13 +415,19 @@ pub(crate) fn run_player() -> Result<(), Box<dyn std::error::Error>> {
         .with_visible(false)
         .build(&events)?;
     let mut context = wry::WebContext::new(Some(config.data_dir));
+    let page = events.create_proxy();
+    let mut volume = config.volume.min(100);
+    let volume_init = include_str!("external_player_volume.js")
+        .replace("__INITIAL_PERCENT__", &volume.to_string());
     let builder = wry::WebViewBuilder::new_with_web_context(&mut context)
+        .with_initialization_script(volume_init)
         .with_autoplay(true)
         .with_devtools(false)
         .with_download_started_handler(|_, _| false)
         .with_on_page_load_handler(move |_, url| {
             if url.starts_with("https://") {
                 let _ = first_page.try_send(());
+                let _ = page.send_event(PlayerEvent::PageLoaded);
             }
         })
         .with_navigation_handler(|url| player_navigation_allowed(&url))
@@ -376,9 +441,9 @@ pub(crate) fn run_player() -> Result<(), Box<dyn std::error::Error>> {
         builder.with_url_and_headers(config.url, headers)
     };
     #[cfg(any(target_os = "macos", windows))]
-    let _webview = builder.build(&window)?;
+    let webview = builder.build(&window)?;
     #[cfg(target_os = "linux")]
-    let _webview = {
+    let webview = {
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         builder.build_gtk(window.default_vbox().ok_or("missing player container")?)?
@@ -389,6 +454,15 @@ pub(crate) fn run_player() -> Result<(), Box<dyn std::error::Error>> {
         match event {
             Event::UserEvent(PlayerEvent::Ping(reply)) => {
                 let _ = reply.send(());
+            }
+            Event::UserEvent(event @ (PlayerEvent::Volume(_) | PlayerEvent::PageLoaded)) => {
+                if let PlayerEvent::Volume(value) = event {
+                    volume = value;
+                }
+                // 仅传数字，不向第三方页面暴露本机接口。
+                let _ = webview.evaluate_script(&format!(
+                    "window.dispatchEvent(new CustomEvent('planner-volume', {{ detail: {volume} }}))"
+                ));
             }
             Event::UserEvent(PlayerEvent::Show) => {
                 window.set_minimized(false);
@@ -477,6 +551,7 @@ mod tests {
         launch(
             &mut command,
             &Launch {
+                volume: 35,
                 url: mode.into(),
                 data_dir: "播放器 测试目录".into(),
                 identifier: APP_ID.into(),
@@ -496,7 +571,14 @@ mod tests {
                 "hang" => thread::sleep(Duration::from_secs(30)),
                 "show" => {
                     io::stdin().read_exact(&mut byte).unwrap();
-                    assert_eq!(byte, *b"S");
+                    assert_eq!(byte, [SHOW]);
+                }
+                "volume" => {
+                    assert_eq!(config.volume, 35);
+                    io::stdin().read_exact(&mut byte).unwrap();
+                    assert_eq!(byte, [83]);
+                    io::stdin().read_exact(&mut byte).unwrap();
+                    assert_eq!(byte, [0]);
                 }
                 "crash" => process::exit(2),
                 "close" => (),
@@ -523,7 +605,8 @@ mod tests {
         let worker = thread::spawn(move || {
             supervise(
                 rx,
-                |mode| {
+                &AtomicU8::new(35),
+                |mode, _| {
                     let child = fixture(mode)?;
                     started.send(mode.to_owned()).unwrap();
                     Ok(child)
@@ -542,7 +625,7 @@ mod tests {
         assert_eq!(openings.recv_timeout(TIMEOUT).unwrap(), "hang");
         send(2, Some("show"));
         assert_eq!(openings.recv_timeout(TIMEOUT).unwrap(), "show");
-        send(3, Some("show")); // 原窗口收到 S，无需启动第二个进程。
+        send(3, Some("show")); // 原窗口收到 SHOW，无需启动第二个进程。
         assert_eq!(exits.recv_timeout(TIMEOUT).unwrap(), (3, None));
         send(4, Some("stop"));
         assert_eq!(openings.recv_timeout(TIMEOUT).unwrap(), "stop");
@@ -561,6 +644,13 @@ mod tests {
     }
 
     #[test]
+    fn slider_updates_reach_a_live_child_without_reopening() {
+        let mut child = fixture("volume").unwrap();
+        child.stdin.as_mut().unwrap().write_all(&[83, 0]).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
     fn queued_stop_wins_and_start_failure_reports_only_the_live_id() {
         let (tx, rx) = mpsc::channel();
         tx.send(Request { id: 2, url: None }).unwrap();
@@ -572,7 +662,8 @@ mod tests {
         drop(tx);
         supervise(
             rx,
-            |_| panic!("reopened after stop"),
+            &AtomicU8::new(35),
+            |_, _| panic!("reopened after stop"),
             |_, _| panic!("spurious close"),
         );
 
@@ -586,7 +677,8 @@ mod tests {
         let mut failures = vec![];
         supervise(
             rx,
-            |_| Err(io::Error::other("spawn failed")),
+            &AtomicU8::new(35),
+            |_, _| Err(io::Error::other("spawn failed")),
             |id, err| failures.push((id, err)),
         );
         assert_eq!(failures, vec![(3, Some("spawn failed".into()))]);

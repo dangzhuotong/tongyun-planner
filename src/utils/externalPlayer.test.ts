@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import defaultsRaw from "../../src-tauri/capabilities/default.json?raw";
-import { setExternalPlayerUrl } from "./externalPlayer";
+import { setExternalPlayerUrl, setExternalPlayerVolume } from "./externalPlayer";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -16,11 +16,11 @@ function requestId(index: number): number {
   return (vi.mocked(invoke).mock.calls[index][1] as { requestId: number }).requestId;
 }
 
-function emitClosed(listener: number, payload: number) {
+function emitClosed(listener: number, requestId: number, failed = false) {
   vi.mocked(listen).mock.calls[listener][1]({
     event: "external-player-closed",
     id: listener,
-    payload,
+    payload: { requestId, failed },
   });
 }
 
@@ -46,6 +46,7 @@ describe("external player", () => {
       requestId: expect.any(Number),
     });
     emitClosed(0, requestId(0));
+    expect(onClosed).toHaveBeenCalledWith("manual");
     expect(onClosed).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalledTimes(1);
   });
@@ -118,6 +119,19 @@ describe("external player", () => {
     const defaults = JSON.parse(defaultsRaw);
     expect(defaults.permissions).toContain("core:window:allow-set-title");
     expect(defaults.windows).toEqual(expect.arrayContaining(["main", "widget"]));
+  });
+
+  it("异常退出提示重试，普通关闭记为手动停止", async () => {
+    await setExternalPlayerUrl(video, onClosed);
+    emitClosed(0, requestId(0), true);
+    expect(onClosed).toHaveBeenCalledWith("auto");
+  });
+
+  it("调音量不重开播放器，过滤非数值且限制上下界", async () => {
+    for (const volume of [0.25, -1, 2, NaN]) await setExternalPlayerVolume(volume);
+    expect(vi.mocked(invoke).mock.calls).toEqual(
+      [0.25, 0, 1].map((volume) => ["set_external_player_volume", { volume }]),
+    );
   });
 
   it("浏览器预览保持原来的无操作行为", async () => {

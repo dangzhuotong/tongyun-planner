@@ -591,8 +591,17 @@ export class AudioEngine {
     }
   }
 
+  /** 试听期间可能已经改播另一首、切换到外部音源或手动停止。 */
+  public schedulePreviewEnd(stop: () => void): void {
+    const epoch = this.playbackEpoch;
+    setTimeout(() => {
+      if (epoch === this.playbackEpoch) stop();
+    }, 2000);
+  }
+
   public setVolume(volume: number): void {
-    if (this.gain && this.ctx) {
+    if (this.gain && this.ctx && !this.fadeTimeoutId) {
+      this.gain.gain.cancelScheduledValues(this.ctx.currentTime);
       this.gain.gain.setValueAtTime(volume, this.ctx.currentTime);
     }
   }

@@ -55,6 +55,9 @@ const en: Translations = {
       "Unsupported link. Only Bilibili, YouTube or direct audio/video URLs are allowed.",
     customNoiseErrShort:
       "Short links cannot be resolved offline. Paste the full bilibili.com/video/... URL.",
+    customNoiseErrPlayback: "Playback failed. Try again or open the link in a browser.",
+    customNoiseRetry: "Retry",
+    customNoiseOpenBrowser: "Open in browser",
     customNoiseErrDuplicate: "This link is already in the list",
     widget: "Widget",
     lockWidget: "Lock Passthrough",

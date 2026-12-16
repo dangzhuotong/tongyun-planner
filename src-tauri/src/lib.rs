@@ -801,6 +801,7 @@ pub fn run() {
             app_quit_ready,
             read_pipeline_home_files,
             external_player::set_external_player,
+            external_player::set_external_player_volume,
             append_diagnostic_log,
             export_diagnostic_log,
             agent_api::agent_api_finish,
