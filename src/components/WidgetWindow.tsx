@@ -21,7 +21,6 @@ import {
 } from "lucide-react";
 import type {
   Task,
-  SubTask,
   PomodoroLog,
   StickyNote as StickyNoteType,
   CustomizationConfig,
@@ -35,6 +34,7 @@ import { NOTE_COLORS } from "./noteThemes";
 import { StickyPin } from "./StickyPin";
 import { useTranslation } from "../i18n/LanguageContext";
 import { createId } from "../utils/id";
+import { widgetDaySummary } from "../utils/widgetDaySummary";
 import { getLocalDateString } from "../utils/date";
 import { shouldStartDrag } from "../utils/dragTarget";
 import { audioEngine } from "../utils/audioEngine";
@@ -57,6 +57,8 @@ interface WidgetWindowProps {
   pomodoroLogs: PomodoroLog[];
   handleComplete: (id: string) => void;
   handleSnooze: (id: string) => void;
+  handleToggleSubtask: (taskId: string, subtaskId: string) => void;
+  handleAddSubtask: (taskId: string, title: string) => void;
   handleToggleFavorite: (id: string) => void;
 
   // 便签控制
@@ -121,6 +123,8 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   handleToggleWidgetLock,
   handleComplete,
   handleSnooze,
+  handleToggleSubtask,
+  handleAddSubtask,
   handleAddNote,
   handleDeleteNote,
   handleEditNoteText,
@@ -189,7 +193,11 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   // 翻页只记在这次界面里。空指针表示沿用牌堆第一张，不写进任务库。
   const [cardCursorId, setCardCursorId] = useState<string | null>(null);
   const [selectedWidgetNoteId, setSelectedWidgetNoteId] = useState<string | null>(null);
-  const [detailTask, setDetailTask] = useState<Task | null>(null);
+  const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
+  const detailTask = detailTaskId
+    ? (tasks.find((t) => t.id === detailTaskId) ??
+      completedTasks.find((t) => t.id === detailTaskId))
+    : undefined;
   const [undoToast, setUndoToast] = useState<{ taskId: string; title: string } | null>(null);
   const savedSplit = localStorage.getItem("tongyun_widget_split") === "true";
   const [splitView, setSplitView] = useState(savedSplit);
@@ -222,7 +230,10 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   const [newDesc, setNewDesc] = useState("");
   const [newNotes, setNewNotes] = useState("");
   const [newCategory, setNewCategory] = useState<Task["category"]>("important-not-urgent");
-  const [newWidgetDueDate, setNewWidgetDueDate] = useState<string>(getLocalDateString());
+  const [currentDateStr, setCurrentDateStr] = useState<string>(() => getLocalDateString());
+  // 未修改的默认日期随本地日期变化，手动选定或清空的日期保留到本次提交。
+  const [pickedDueDate, setPickedDueDate] = useState<string | null>(null);
+  const newWidgetDueDate = pickedDueDate ?? currentDateStr;
   const [newWidgetDueTime, setNewWidgetDueTime] = useState("");
 
   const handleWidgetAddTask = (e: React.FormEvent) => {
@@ -258,54 +269,9 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
     setNewTitle("");
     setNewDesc("");
     setNewNotes("");
+    setPickedDueDate(null);
     setNewWidgetDueTime("");
     setWidgetView("card");
-  };
-
-  const handleToggleSubtaskWidget = (taskId: string, subtaskId: string) => {
-    setTasks((prev) => {
-      const task = prev.find((t) => t.id === taskId);
-      if (!task) return prev;
-      const subtasks = (task.subtasks || []).map((s) =>
-        s.id === subtaskId ? { ...s, completed: !s.completed } : s,
-      );
-      const nextTask = { ...task, subtasks };
-      const updated = prev.map((t) => (t.id === taskId ? nextTask : t));
-      saveTasks(updated);
-      syncState(
-        taskId,
-        "update",
-        nextTask.title,
-        nextTask.description,
-        nextTask.category,
-        nextTask.notes,
-        nextTask.dueDate,
-        nextTask.dueTime,
-      );
-      return updated;
-    });
-  };
-
-  const handleAddSubtaskWidget = (taskId: string, title: string) => {
-    setTasks((prev) => {
-      const task = prev.find((t) => t.id === taskId);
-      if (!task) return prev;
-      const newSub: SubTask = { id: createId("subtask"), title, completed: false };
-      const nextTask = { ...task, subtasks: [...(task.subtasks || []), newSub] };
-      const updated = prev.map((t) => (t.id === taskId ? nextTask : t));
-      saveTasks(updated);
-      syncState(
-        taskId,
-        "update",
-        nextTask.title,
-        nextTask.description,
-        nextTask.category,
-        nextTask.notes,
-        nextTask.dueDate,
-        nextTask.dueTime,
-      );
-      return updated;
-    });
   };
 
   const handleSaveNotesWidget = (id: string, notes: string) => {
@@ -394,7 +360,6 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   );
 
   // 专注统计
-  const [currentDateStr, setCurrentDateStr] = useState<string>(() => getLocalDateString());
   useEffect(() => {
     const checkDate = () => {
       const nowStr = getLocalDateString();
@@ -408,28 +373,10 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
     };
   }, []);
 
-  const todayLogs = useMemo(() => {
-    return pomodoroLogs.filter((log) => {
-      const logDate = getLocalDateString(new Date(log.timestamp));
-      return logDate === currentDateStr && !log.taskId?.startsWith("break");
-    });
-  }, [pomodoroLogs, currentDateStr]);
-  const todayPomodoros = todayLogs.length;
-  const todayFocusMinutes = todayLogs.reduce((acc, log) => acc + log.duration, 0);
-
-  // 到期任务提醒
-  const dueTasks = useMemo(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return tasks.filter((t) => {
-      if (!t.dueDate) return false;
-      const parts = t.dueDate.split("-");
-      if (parts.length !== 3) return false;
-      const due = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
-      due.setHours(0, 0, 0, 0);
-      return due.getTime() <= today.getTime();
-    });
-  }, [tasks]);
+  const { todayPomodoros, todayFocusMinutes, dueTasks } = useMemo(
+    () => widgetDaySummary(tasks, pomodoroLogs, currentDateStr),
+    [tasks, pomodoroLogs, currentDateStr],
+  );
   const dueCount = dueTasks.length;
 
   // 到期任务系统提醒（仅首次挂载时发送；放在 dueCount/dueTasks 声明之后以避免 TDZ）
@@ -601,7 +548,7 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                 <input
                   type="date"
                   value={newWidgetDueDate}
-                  onChange={(e) => setNewWidgetDueDate(e.target.value)}
+                  onChange={(e) => setPickedDueDate(e.target.value)}
                   className="w-full bg-[#FAF8F5] border border-[#EFEBE4] px-2.5 py-1.5 rounded-lg text-xs text-slate-800 focus:outline-none focus:border-[#4D7C5D] font-medium cursor-pointer"
                 />
                 <input
@@ -774,7 +721,7 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                     )}
                   </div>
                   <button
-                    onClick={() => setDetailTask(focusTask)}
+                    onClick={() => setDetailTaskId(focusTask.id)}
                     className="flex-shrink-0 mt-px text-[8px] leading-none text-slate-400 hover:text-[#7C5D9E] cursor-pointer transition-colors"
                     title={tc.detail}
                   >
@@ -1163,7 +1110,7 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                 cardBackground={customizationConfig?.cardBackground}
                 onStartFocus={handleStartFocusFromCard}
                 onToggleFavorite={handleToggleFavorite}
-                onTaskClick={setDetailTask}
+                onTaskClick={(task) => setDetailTaskId(task.id)}
               />
             </div>
           </div>
@@ -1307,10 +1254,12 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
       </div>
       {detailTask && (
         <TaskDetailModal
+          key={detailTask.id}
           task={detailTask}
-          onClose={() => setDetailTask(null)}
-          onToggleSubtask={handleToggleSubtaskWidget}
-          onAddSubtask={handleAddSubtaskWidget}
+          pomodoroLogs={pomodoroLogs}
+          onClose={() => setDetailTaskId(null)}
+          onToggleSubtask={handleToggleSubtask}
+          onAddSubtask={handleAddSubtask}
           onSaveNotes={handleSaveNotesWidget}
           onUpdateTags={handleUpdateTagsWidget}
           onEditTask={(id, updates) => {

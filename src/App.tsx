@@ -1113,6 +1113,8 @@ function AppBody() {
           handleToggleWidgetLock={widgetHook.handleToggleWidgetLock}
           handleComplete={wrappedHandleComplete}
           handleSnooze={tasksHook.handleSnooze}
+          handleToggleSubtask={tasksHook.handleToggleSubtask}
+          handleAddSubtask={tasksHook.handleAddSubtask}
           handleAddNote={notesHook.handleAddNote}
           handleDeleteNote={notesHook.handleDeleteNote}
           handleEditNoteText={notesHook.handleEditNoteText}

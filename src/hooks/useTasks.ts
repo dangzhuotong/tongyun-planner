@@ -1,5 +1,6 @@
 import { useState, useCallback } from "react";
-import type { Task, SubTask } from "../types";
+import type { Task } from "../types";
+import { applySubtaskEdit, type SubtaskEdit } from "../utils/subtaskSync";
 import { useSync } from "./useSync";
 import { createId } from "../utils/id";
 import { getLocalDateString } from "../utils/date";
@@ -286,88 +287,47 @@ export function useTasks() {
     setDetailTaskId(null);
   }, []);
 
+  const editSubtask = useCallback(
+    (taskId: string, edit: SubtaskEdit) => {
+      const active = tasks.some((task) => task.id === taskId);
+      if (!active && !completedTasks.some((task) => task.id === taskId)) return;
+      const setList = active ? setTasks : setCompletedTasks;
+      const saveList = active ? saveTasks : saveCompleted;
+      setList((prev) => {
+        const next = applySubtaskEdit(prev, taskId, edit);
+        if (next !== prev) void saveList(next);
+        return next;
+      });
+      void syncState(taskId, "subtask_edit", JSON.stringify(edit));
+    },
+    [tasks, completedTasks, saveTasks, saveCompleted, syncState],
+  );
+
   const handleToggleSubtask = useCallback(
     (taskId: string, subtaskId: string) => {
-      let matchedInActive = false;
-      setTasks((prev) => {
-        const task = prev.find((t) => t.id === taskId);
-        if (!task) return prev;
-        matchedInActive = true;
-        const subtasks = (task.subtasks || []).map((s) =>
-          s.id === subtaskId ? { ...s, completed: !s.completed } : s,
-        );
-        const nextTask = { ...task, subtasks };
-        const updated = prev.map((t) => (t.id === taskId ? nextTask : t));
-        saveTasks(updated);
-        queueMicrotask(() =>
-          syncState(
-            taskId,
-            "update",
-            nextTask.title,
-            nextTask.description,
-            nextTask.category,
-            nextTask.notes,
-            nextTask.dueDate,
-            nextTask.dueTime,
-          ),
-        );
-        return updated;
+      const task =
+        tasks.find((t) => t.id === taskId) ?? completedTasks.find((t) => t.id === taskId);
+      const subtask = task?.subtasks?.find((s) => s.id === subtaskId);
+      if (!subtask) return;
+      editSubtask(taskId, {
+        type: "check",
+        id: subtaskId,
+        completed: !subtask.completed,
+        updatedAt: Date.now(),
       });
-      if (!matchedInActive) {
-        setCompletedTasks((prev) => {
-          const task = prev.find((t) => t.id === taskId);
-          if (!task) return prev;
-          const subtasks = (task.subtasks || []).map((s) =>
-            s.id === subtaskId ? { ...s, completed: !s.completed } : s,
-          );
-          const nextTask = { ...task, subtasks };
-          const updated = prev.map((t) => (t.id === taskId ? nextTask : t));
-          saveCompleted(updated);
-          return updated;
-        });
-      }
     },
-    [saveTasks, saveCompleted, syncState],
+    [tasks, completedTasks, editSubtask],
   );
 
   const handleAddSubtask = useCallback(
     (taskId: string, title: string) => {
-      let matchedInActive = false;
-      setTasks((prev) => {
-        const task = prev.find((t) => t.id === taskId);
-        if (!task) return prev;
-        matchedInActive = true;
-        const newSub: SubTask = { id: createId("subtask"), title, completed: false };
-        const nextTask = { ...task, subtasks: [...(task.subtasks || []), newSub] };
-        const updated = prev.map((t) => (t.id === taskId ? nextTask : t));
-        saveTasks(updated);
-        queueMicrotask(() =>
-          syncState(
-            taskId,
-            "update",
-            nextTask.title,
-            nextTask.description,
-            nextTask.category,
-            nextTask.notes,
-            nextTask.dueDate,
-            nextTask.dueTime,
-          ),
-        );
-        return updated;
+      editSubtask(taskId, {
+        type: "add",
+        subtask: { id: createId("subtask"), title, completed: false },
+        updatedAt: Date.now(),
       });
-      if (!matchedInActive) {
-        setCompletedTasks((prev) => {
-          const task = prev.find((t) => t.id === taskId);
-          if (!task) return prev;
-          const newSub: SubTask = { id: createId("subtask"), title, completed: false };
-          const nextTask = { ...task, subtasks: [...(task.subtasks || []), newSub] };
-          const updated = prev.map((t) => (t.id === taskId ? nextTask : t));
-          saveCompleted(updated);
-          return updated;
-        });
-      }
     },
-    [saveTasks, saveCompleted, syncState],
+    [editSubtask],
   );
 
   const handleSnooze = useCallback(

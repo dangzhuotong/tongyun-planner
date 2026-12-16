@@ -6,6 +6,7 @@ const harness = vi.hoisted(() => ({
   states: [] as unknown[],
   cursor: 0,
   sync: vi.fn(),
+  onEvent: vi.fn(),
   remove: vi.fn(),
   syncActive: vi.fn(),
   syncCompleted: vi.fn(),
@@ -14,6 +15,8 @@ const harness = vi.hoisted(() => ({
 }));
 vi.mock("react", () => ({
   useCallback: (fn: unknown) => fn,
+  useEffect: (fn: () => void) => fn(),
+  useRef: (current: unknown) => ({ current }),
   useState: (initial: unknown) => {
     const i = harness.cursor++;
     if (!(i in harness.states)) harness.states[i] = initial;
@@ -25,7 +28,12 @@ vi.mock("react", () => ({
     ];
   },
 }));
-vi.mock("./useSync", () => ({ useSync: () => ({ syncState: harness.sync }) }));
+vi.mock("./useSync", () => ({
+  useSync: () => ({ syncState: harness.sync }),
+  subscribeDevSync: harness.onEvent,
+}));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => undefined }));
+import { useCrossWindowSync } from "./useCrossWindowSync";
 vi.mock("../utils/deferredStorage", () => ({ scheduleStorageWrite: harness.scheduleStorageWrite }));
 vi.mock("../utils/sync/engine", () => ({ syncEngine: { markDirty: harness.markDirty } }));
 vi.mock("../utils/journalTodoLink", () => ({
@@ -152,5 +160,53 @@ describe("task deletion persistence and window replay", () => {
     receiver.restoreDeletedTask(restored.task, restored.wasCompleted);
     expect(RenderTasks().completedTasks).toEqual([task]);
     expect(RenderTasks().tasks).toEqual([]);
+  });
+});
+
+describe("subtask edits between the widget and main window", () => {
+  function RenderReceiver(receiver: ReturnType<typeof useTasks>, label: string) {
+    const ref = { current: { tasksHook: receiver } } as Parameters<typeof useCrossWindowSync>[0];
+    useCrossWindowSync(ref, { current: label }, vi.fn());
+    const listener = harness.onEvent.mock.calls[0][0];
+    return ([task_id, action, title]: unknown[], source_window: string) =>
+      listener({ payload: { task_id, action, title, source_window, timestamp: Date.now() } });
+  }
+
+  it("replays one new subtask without overwriting unrelated changes or re-saving stale tasks", async () => {
+    RenderTasks([daily]).handleAddSubtask(daily.id, "Read article");
+    await Promise.resolve();
+    expect(harness.sync).toHaveBeenCalledOnce();
+    const sent = harness.sync.mock.calls[0];
+    const item = RenderTasks().tasks[0].subtasks![0];
+    expect(item.title).toBe("Read article");
+    const sibling = { id: "other", title: "Local work", completed: false };
+    const receiver = RenderTasks([{ ...daily, title: "New title", subtasks: [sibling] }]);
+    vi.clearAllMocks();
+    const replay = RenderReceiver(receiver, "main");
+    replay(sent, "widget");
+    replay(sent, "widget");
+    expect(RenderTasks().tasks[0]).toMatchObject({ title: "New title", subtasks: [sibling, item] });
+    expect(harness.syncActive).not.toHaveBeenCalled();
+    expect(harness.sync).not.toHaveBeenCalled();
+  });
+
+  it("sends an absolute checked state and honors completed tasks, self events and malformed data", async () => {
+    const item = { id: "step", title: "Read article", completed: false };
+    const task = { ...daily, subtasks: [item], completedAt: 123 };
+    RenderTasks([], [task]).handleToggleSubtask(task.id, item.id);
+    await Promise.resolve();
+    expect(harness.sync).toHaveBeenCalledOnce();
+    const sent = harness.sync.mock.calls[0];
+    expect(RenderTasks().completedTasks[0].subtasks![0].completed).toBe(true);
+    expect(harness.syncCompleted).toHaveBeenCalledOnce();
+    const replay = RenderReceiver(RenderTasks([], [task]), "widget");
+    replay(sent, "widget");
+    replay([task.id, sent[1], "{"], "main");
+    expect(RenderTasks().completedTasks[0]).toEqual(task);
+    replay(sent, "main");
+    replay(sent, "main");
+    expect(RenderTasks().completedTasks[0].subtasks).toEqual([{ ...item, completed: true }]);
+    expect(harness.syncCompleted).toHaveBeenCalledOnce();
+    expect(harness.sync).toHaveBeenCalledOnce();
   });
 });

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { subscribeDevSync } from "./useSync";
+import { applySubtaskEdit, parseSubtaskEdit } from "../utils/subtaskSync";
 import { parseTaskCompletion } from "../utils/taskCompletion";
 import type { Task, JournalEntry, Locale } from "../types";
 import type { useTasks } from "./useTasks";
@@ -136,6 +137,15 @@ export function useCrossWindowSync(
             return updated;
           });
           break;
+        case "subtask_edit": {
+          const edit = parseSubtaskEdit(p.title);
+          if (!edit) break;
+          // 发送方已负责持久化。这里仅更新内存，避免用收方旧快照覆盖数据库。
+          const apply = (prev: Task[]) => applySubtaskEdit(prev, p.task_id, edit);
+          tH.setTasks(apply);
+          tH.setCompletedTasks(apply);
+          break;
+        }
         case "task_planning": {
           try {
             const data = JSON.parse(p.title);
