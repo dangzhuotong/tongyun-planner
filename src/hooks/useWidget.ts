@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger";
 import { useState, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow, WebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -11,7 +12,7 @@ export function useWidget() {
     try {
       await invoke("toggle_widget_window");
     } catch (e) {
-      console.error("切换挂件状态失败", e);
+      logger.error("切换挂件状态失败", e);
     }
   }, []);
 
@@ -25,7 +26,7 @@ export function useWidget() {
       WebviewWindow.getByLabel("widget")
         .then((widget) => (widget || getCurrentWebviewWindow()).setAlwaysOnTop(nextState))
         .catch((e) => {
-          console.error("设置窗口置顶失败", e);
+          logger.error("设置窗口置顶失败", e);
         });
       syncState("widget_lock", nextState ? "lock_widget" : "unlock_widget");
     },

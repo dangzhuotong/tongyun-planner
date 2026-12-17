@@ -1,3 +1,4 @@
+import { logger } from "../../utils/logger";
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import {
   Rss,
@@ -80,7 +81,7 @@ export const RSSView: React.FC<RSSViewProps> = ({
         try {
           xmlText = await invoke<string>("fetch_rss", { url: feed.url });
         } catch (e: any) {
-          console.warn("Tauri fetch_rss failed:", e);
+          logger.warn("Tauri fetch_rss failed:", e);
         }
       }
       if (!xmlText) {
@@ -88,7 +89,7 @@ export const RSSView: React.FC<RSSViewProps> = ({
           const res = await fetch(feed.url);
           if (res.ok) xmlText = await res.text();
         } catch (e: any) {
-          console.warn("Direct fetch failed:", e);
+          logger.warn("Direct fetch failed:", e);
         }
       }
       if (!xmlText && !isTauri) {
@@ -106,7 +107,7 @@ export const RSSView: React.FC<RSSViewProps> = ({
           );
           if (proxyRes.ok) xmlText = await proxyRes.text();
         } catch (e: any) {
-          console.warn("Proxy fetch failed:", e);
+          logger.warn("Proxy fetch failed:", e);
         }
       }
       if (xmlText && xmlText.trim().length > 0) {

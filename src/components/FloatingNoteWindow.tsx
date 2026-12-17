@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger";
 import React, { useState, useEffect, useCallback } from "react";
 import { X } from "lucide-react";
 import { NOTE_COLORS } from "./noteThemes";
@@ -101,7 +102,7 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({ noteId }
           },
         });
       } catch (e) {
-        console.error("Failed to broadcast note sync", e);
+        logger.error("Failed to broadcast note sync", e);
       }
     },
     [noteId],
@@ -178,8 +179,8 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({ noteId }
             const config = JSON.parse(payload.title);
             setPinType(config.pinType || "pin");
             if (config.darkMode) setDarkMode(config.darkMode);
-          } catch (e) {
-            console.error(e);
+          } catch {
+            logger.error("Invalid floating note settings event");
           }
         } else if (payload.action === "restore_sync") {
           try {
@@ -194,8 +195,8 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({ noteId }
             if (restored.customizationConfig) {
               setPinType(restored.customizationConfig.pinType || "pin");
             }
-          } catch (e) {
-            console.error(e);
+          } catch {
+            logger.error("Invalid floating note restore event");
           }
         }
       }).then((fn) => {
