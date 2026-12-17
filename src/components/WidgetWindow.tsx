@@ -33,7 +33,7 @@ import { PRIORITY_OPTIONS, PLANNER_COLORS } from "../constants";
 import { NOTE_COLORS } from "./noteThemes";
 import { StickyPin } from "./StickyPin";
 import { useTranslation } from "../i18n/LanguageContext";
-import { createId } from "../utils/id";
+import type { useTasks } from "../hooks/useTasks";
 import { widgetDaySummary } from "../utils/widgetDaySummary";
 import { getLocalDateString } from "../utils/date";
 import { shouldStartDrag } from "../utils/dragTarget";
@@ -47,7 +47,11 @@ import {
   widgetListFocusAction,
 } from "../utils/widgetFocusPick";
 
-interface WidgetWindowProps {
+interface WidgetWindowProps extends Pick<
+  ReturnType<typeof useTasks>,
+  "handleAddTask" | "handleSaveNotes" | "handleUpdateTags"
+> {
+  handleEditTask: (id: string, updates: Partial<Task>) => void;
   tasks: Task[];
   completedTasks: Task[];
   stickyNotes: StickyNoteType[];
@@ -89,19 +93,6 @@ interface WidgetWindowProps {
     tTitle?: string | null,
   ) => void;
 
-  // 状态同步
-  setTasks: React.Dispatch<React.SetStateAction<Task[]>>;
-  saveTasks: (tasks: Task[]) => Promise<void>;
-  syncState: (
-    taskId: string,
-    action: string,
-    title?: string,
-    description?: string,
-    category?: string,
-    notes?: string,
-    dueDate?: string,
-    dueTime?: string,
-  ) => Promise<void>;
   customizationConfig?: CustomizationConfig;
   pomodoroTaskId: string | null;
   pomodoroTaskTitle: string | null;
@@ -140,9 +131,10 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   breakDuration,
   setBreakDuration,
   syncPomodoro,
-  setTasks,
-  saveTasks,
-  syncState,
+  handleAddTask,
+  handleEditTask,
+  handleSaveNotes,
+  handleUpdateTags,
   customizationConfig,
   pomodoroTaskId,
   setPomodoroTaskId,
@@ -240,55 +232,20 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
     e.preventDefault();
     if (!newTitle.trim()) return;
 
-    const newTask: Task = {
-      id: createId("task"),
+    void handleAddTask({
       title: newTitle,
       description: newDesc || undefined,
       notes: newNotes || undefined,
       category: newCategory,
       dueDate: newWidgetDueDate || undefined,
       dueTime: newWidgetDueTime || undefined,
-    };
-
-    setTasks((prev) => {
-      const updated = [newTask, ...prev];
-      saveTasks(updated);
-      return updated;
     });
-
-    syncState(
-      newTask.id,
-      "add",
-      newTask.title,
-      newTask.description || "",
-      newTask.category,
-      newTask.notes || "",
-      newTask.dueDate,
-      newTask.dueTime,
-    );
     setNewTitle("");
     setNewDesc("");
     setNewNotes("");
     setPickedDueDate(null);
     setNewWidgetDueTime("");
     setWidgetView("card");
-  };
-
-  const handleSaveNotesWidget = (id: string, notes: string) => {
-    setTasks((prev) => {
-      const updated = prev.map((t) => (t.id === id ? { ...t, notes } : t));
-      saveTasks(updated);
-      syncState(id, "update", undefined, undefined, undefined, notes);
-      return updated;
-    });
-  };
-
-  const handleUpdateTagsWidget = (id: string, tags: string[]) => {
-    setTasks((prev) => {
-      const updated = prev.map((t) => (t.id === id ? { ...t, tags } : t));
-      saveTasks(updated);
-      return updated;
-    });
   };
 
   const handleStartFocusFromCard = (taskId: string, taskTitle: string) => {
@@ -1260,15 +1217,9 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
           onClose={() => setDetailTaskId(null)}
           onToggleSubtask={handleToggleSubtask}
           onAddSubtask={handleAddSubtask}
-          onSaveNotes={handleSaveNotesWidget}
-          onUpdateTags={handleUpdateTagsWidget}
-          onEditTask={(id, updates) => {
-            setTasks((prev: Task[]) => {
-              const updated = prev.map((t) => (t.id === id ? { ...t, ...updates } : t));
-              saveTasks(updated);
-              return updated;
-            });
-          }}
+          onSaveNotes={handleSaveNotes}
+          onUpdateTags={handleUpdateTags}
+          onEditTask={handleEditTask}
         />
       )}
 

@@ -7,10 +7,10 @@ export interface TaskCompletion {
 }
 
 function fingerprint(task: Task): string {
-  const { updatedAt: _updatedAt, ...content } = task;
   // SQLite materializes these defaults when loading a row. They are not edits.
   const normalized = {
-    ...content,
+    ...task,
+    updatedAt: undefined,
     priority: task.priority ?? "medium",
     isFavorite: task.isFavorite ?? false,
     isPinned: task.isPinned ?? false,

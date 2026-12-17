@@ -1,10 +1,12 @@
+import { logger } from "../utils/logger";
 import { useState, useCallback } from "react";
 import type { Task } from "../types";
 import { applySubtaskEdit, type SubtaskEdit } from "../utils/subtaskSync";
 import { useSync } from "./useSync";
 import { createId } from "../utils/id";
 import { getLocalDateString } from "../utils/date";
-import { applyDueAnchor, withMonthlyAnchor } from "../utils/nextDueDate";
+import { applyTaskEdit, encodeTaskEdit, makeTaskEdit } from "../utils/taskEdit";
+import { withMonthlyAnchor } from "../utils/nextDueDate";
 import { scheduleStorageWrite } from "../utils/deferredStorage";
 import { taskRepository } from "../data/repositories";
 import { syncEngine } from "../utils/sync/engine";
@@ -65,7 +67,7 @@ export function useTasks() {
       taskRepository.syncActive(updatedTasks);
       syncEngine.markDirty("tasks");
     } catch (e) {
-      console.error("保存任务失败", e);
+      logger.error("保存任务失败", e);
     }
   }, []);
 
@@ -76,7 +78,7 @@ export function useTasks() {
       taskRepository.syncCompleted(updatedCompleted);
       syncEngine.markDirty("completedTasks");
     } catch (e) {
-      console.error("保存已完成任务失败", e);
+      logger.error("保存已完成任务失败", e);
     }
   }, []);
 
@@ -92,7 +94,7 @@ export function useTasks() {
           syncEngine.markDirty("tasks", "completedTasks");
         }
       } catch (e) {
-        console.error("批量保存失败", e);
+        logger.error("批量保存失败", e);
       }
     },
     [],
@@ -396,66 +398,32 @@ export function useTasks() {
         return updated;
       });
 
-      if (newTask.project) {
-        syncState(taskId, "add_with_planning", JSON.stringify(newTask));
-      } else {
-        syncState(
-          newTask.id,
-          "add",
-          newTask.title,
-          newTask.description || "",
-          newTask.category,
-          newTask.notes || "",
-          newTask.dueDate,
-          newTask.dueTime,
-        );
-
-      }
+      // 即使没有项目，也要保留重复规则、标签、日记关联等字段。
+      void syncState(taskId, "add_with_planning", JSON.stringify(newTask));
       return { taskId, newTask };
     },
     [saveTasks, syncState],
   );
 
   const handleEditTask = useCallback(
-    (id: string, updates: Partial<Task>) => {
-      let matchedInActive = false;
-      setTasks((prev) => {
-        const task = prev.find((t) => t.id === id);
+    (id: string, updates: Partial<Task>, expected?: Task) => {
+      // 在实际提交时检查 AI 分类依据，不能依赖网络请求发出时的任务数组。
+      let published = false;
+      const edit = (prev: Task[], save: typeof saveTasks) => {
+        const task = prev.find((item) => item.id === id);
         if (!task) return prev;
-        matchedInActive = true;
-        const anchored = applyDueAnchor(task, updates);
-        const nextTask = { ...anchored, ...updates, updatedAt: Date.now() };
-        queueMicrotask(() => {
-          syncState(
-            id,
-            "update",
-            nextTask.title,
-            nextTask.description,
-            nextTask.category,
-            nextTask.notes,
-            nextTask.dueDate,
-            nextTask.dueTime,
-          );
-          const planning: { project?: string | null; reminderOffsets?: number[] | null } = {};
-          if ("project" in updates) planning.project = nextTask.project ?? null;
-          if ("reminderOffsets" in updates) planning.reminderOffsets = nextTask.reminderOffsets ?? null;
-          if (Object.keys(planning).length) syncState(id, "task_planning", JSON.stringify(planning));
-        });
-        const updated = prev.map((t) => (t.id === id ? nextTask : t));
-        saveTasks(updated);
-        return updated;
-      });
-      if (!matchedInActive) {
-        setCompletedTasks((prev) => {
-          const task = prev.find((t) => t.id === id);
-          if (!task) return prev;
-          const anchored = applyDueAnchor(task, updates);
-          const nextTask = { ...anchored, ...updates, updatedAt: Date.now() };
-          const updated = prev.map((t) => (t.id === id ? nextTask : t));
-          saveCompleted(updated);
-          return updated;
-        });
-      }
+        const change = makeTaskEdit(task, updates, expected);
+        if (!change) return prev;
+        const next = applyTaskEdit(prev, id, change);
+        if (!published) {
+          published = true;
+          void save(next);
+          queueMicrotask(() => void syncState(id, "task_edit", encodeTaskEdit(change)));
+        }
+        return next;
+      };
+      setTasks((prev) => edit(prev, saveTasks));
+      if (!expected) setCompletedTasks((prev) => edit(prev, saveCompleted));
     },
     [saveTasks, saveCompleted, syncState],
   );
@@ -487,7 +455,7 @@ export function useTasks() {
           syncEngine.markDirty("tasks", "completedTasks");
         }
       } catch (e) {
-        console.error("整包替换任务失败", e);
+        logger.error("整包替换任务失败", e);
       }
     },
     [],

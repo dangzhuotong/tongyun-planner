@@ -163,15 +163,15 @@ describe("task deletion persistence and window replay", () => {
   });
 });
 
-describe("subtask edits between the widget and main window", () => {
-  function RenderReceiver(receiver: ReturnType<typeof useTasks>, label: string) {
-    const ref = { current: { tasksHook: receiver } } as Parameters<typeof useCrossWindowSync>[0];
-    useCrossWindowSync(ref, { current: label }, vi.fn());
-    const listener = harness.onEvent.mock.calls[0][0];
-    return ([task_id, action, title]: unknown[], source_window: string) =>
-      listener({ payload: { task_id, action, title, source_window, timestamp: Date.now() } });
-  }
+function RenderReceiver(receiver: ReturnType<typeof useTasks>, label: string) {
+  const ref = { current: { tasksHook: receiver } } as Parameters<typeof useCrossWindowSync>[0];
+  useCrossWindowSync(ref, { current: label }, vi.fn());
+  const listener = harness.onEvent.mock.calls[0][0];
+  return ([task_id, action, title]: unknown[], source_window: string) =>
+    listener({ payload: { task_id, action, title, source_window, timestamp: Date.now() } });
+}
 
+describe("subtask edits between the widget and main window", () => {
   it("replays one new subtask without overwriting unrelated changes or re-saving stale tasks", async () => {
     RenderTasks([daily]).handleAddSubtask(daily.id, "Read article");
     await Promise.resolve();
@@ -208,5 +208,187 @@ describe("subtask edits between the widget and main window", () => {
     expect(RenderTasks().completedTasks[0].subtasks).toEqual([{ ...item, completed: true }]);
     expect(harness.syncCompleted).toHaveBeenCalledOnce();
     expect(harness.sync).toHaveBeenCalledOnce();
+  });
+});
+
+describe("task edits between windows", () => {
+  it("replays the full task even without a project and never rewrites existing work", async () => {
+    const { newTask } = await RenderTasks([]).handleAddTask({
+      title: "Monthly review",
+      dueDate: "2027-01-31",
+      repeat: "monthly",
+      tags: ["Review"],
+      priority: "high",
+      journalId: "entry",
+      notes: "Notes",
+    });
+    const sent = harness.sync.mock.calls[0];
+    expect(sent[1]).toBe("add_with_planning");
+    expect(newTask.repeatAnchorDay).toBe(31);
+    vi.clearAllMocks();
+    const replay = RenderReceiver(RenderTasks([]), "widget");
+    replay(sent, "main");
+    expect(RenderTasks().tasks).toEqual([newTask]);
+    RenderTasks().setTasks([{ ...newTask, title: "Renamed" }]);
+    replay(sent, "main");
+    expect(RenderTasks().tasks[0].title).toBe("Renamed");
+    expect(harness.syncActive).not.toHaveBeenCalled();
+    expect(harness.sync).not.toHaveBeenCalled();
+  });
+
+  it("sends changed fields, including false, [] and explicit clears, without replacing unrelated work", async () => {
+    const task: Task = {
+      ...daily,
+      repeat: "monthly",
+      repeatAnchorDay: 4,
+      dueTime: "09:10",
+      notes: "old",
+      tags: ["old"],
+      project: "Project",
+      reminderOffsets: [0, 15],
+      priority: "medium",
+      isEvening: true,
+      estimatedPomodoros: 3,
+      dependsOn: ["other"],
+    };
+    const changes: Partial<Task> = {
+      notes: undefined,
+      tags: undefined,
+      dueDate: undefined,
+      dueTime: undefined,
+      project: undefined,
+      reminderOffsets: [],
+      priority: "high",
+      isEvening: false,
+      estimatedPomodoros: undefined,
+      dependsOn: [],
+      attachments: [
+        {
+          id: "file",
+          name: "n",
+          path: "attachments/t/file/n",
+          type: "",
+          size: 10,
+          createdAt: "2027-01-01T00:00:00Z",
+        },
+      ],
+    };
+    RenderTasks([task]).handleEditTask(task.id, { ...task, ...changes });
+    await Promise.resolve();
+    expect(harness.sync).toHaveBeenCalledTimes(1);
+    const sent = harness.sync.mock.calls[0];
+    expect(sent[1]).toBe("task_edit");
+    expect(JSON.parse(sent[2]).changes).not.toHaveProperty("title");
+    const receiver = RenderTasks([{ ...task, title: "New title", description: "My draft" }]);
+    vi.clearAllMocks();
+    const replay = RenderReceiver(receiver, "main");
+    replay(sent, "widget");
+    replay(sent, "widget");
+    const result = RenderTasks().tasks[0];
+    expect(result).toMatchObject({ ...changes, title: "New title", description: "My draft" });
+    expect(result.repeatAnchorDay).toBeUndefined();
+    expect(harness.syncActive).not.toHaveBeenCalled();
+    expect(harness.markDirty).not.toHaveBeenCalled();
+    expect(harness.sync).not.toHaveBeenCalled();
+  });
+
+  it("replays completed task edits and ignores malformed and self-originated events", async () => {
+    const done = { ...daily, completedAt: 100, reminderOffsets: [0] };
+    RenderTasks([], [done]).handleEditTask(done.id, {
+      category: "urgent-important",
+      reminderOffsets: undefined,
+    });
+    await Promise.resolve();
+    const sent = harness.sync.mock.calls[0];
+    expect(harness.syncCompleted).toHaveBeenCalledTimes(1);
+    const replay = RenderReceiver(RenderTasks([], [done]), "widget");
+    replay(sent, "widget");
+    for (const changes of [
+      { notes: 2 },
+      { title: null },
+      { category: "wrong" },
+      { dueTime: "25:99" },
+      { tags: [42] },
+      { reminderOffsets: [-1] },
+      { attachments: [{}] },
+      { id: "other" },
+      { assigneeKind: "agent" },
+      { completedAt: null },
+      { runStatus: "queued" },
+      { pipelineTaskId: "changed" },
+    ]) {
+      replay([done.id, "task_edit", JSON.stringify({ changes, updatedAt: 200 })], "main");
+    }
+    expect(RenderTasks().completedTasks).toEqual([done]);
+    replay(sent, "main");
+    expect(RenderTasks().completedTasks[0]).toMatchObject({
+      category: "urgent-important",
+      completedAt: 100,
+      reminderOffsets: undefined,
+    });
+    expect(harness.syncCompleted).toHaveBeenCalledTimes(1);
+    expect(harness.sync).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves omitted fields and validates old update and task_planning events", () => {
+    const receiver = RenderTasks([{ ...daily, notes: "old", description: "kept", project: "p" }]);
+    const replay = RenderReceiver(receiver, "main");
+    const listener = harness.onEvent.mock.calls[0][0];
+    listener({
+      payload: {
+        task_id: daily.id,
+        source_window: "widget",
+        action: "update",
+        timestamp: Date.now(),
+        notes: "",
+        description: null,
+      },
+    });
+    replay(
+      [daily.id, "task_planning", JSON.stringify({ project: null, reminderOffsets: [] })],
+      "widget",
+    );
+    replay([daily.id, "task_planning", JSON.stringify({ project: 2, title: "ignored" })], "widget");
+    expect(RenderTasks().tasks[0]).toMatchObject({
+      title: daily.title,
+      description: "kept",
+      notes: undefined,
+      project: undefined,
+      reminderOffsets: [],
+    });
+    expect(harness.syncActive).not.toHaveBeenCalled();
+    expect(harness.sync).not.toHaveBeenCalled();
+  });
+
+  it("uses the current task when late AI classification arrives", async () => {
+    const view = RenderTasks([daily]);
+    const proposed = { category: "urgent-important" } as const;
+    for (const changed of [
+      { title: "changed" },
+      { description: "changed" },
+      proposed,
+      { category: "urgent-not-important" as const },
+    ]) {
+      const task = { ...daily, ...changed };
+      RenderTasks([task]);
+      view.handleEditTask(daily.id, proposed, daily);
+      expect(RenderTasks().tasks).toEqual([task]);
+    }
+    const done = { ...daily, completedAt: 123 };
+    RenderTasks([], [done]);
+    view.handleEditTask(daily.id, proposed, daily);
+    expect(RenderTasks().completedTasks).toEqual([done]);
+    RenderTasks([]);
+    view.handleEditTask(daily.id, proposed, daily);
+    await Promise.resolve();
+    expect(harness.sync).not.toHaveBeenCalled();
+    expect(harness.syncActive).not.toHaveBeenCalled();
+    expect(harness.syncCompleted).not.toHaveBeenCalled();
+    RenderTasks([{ ...daily, notes: "keep" }]);
+    view.handleEditTask(daily.id, proposed, daily);
+    await Promise.resolve();
+    expect(RenderTasks().tasks[0]).toMatchObject({ ...proposed, notes: "keep" });
+    expect(harness.sync).toHaveBeenCalledOnce();
+    expect(harness.syncActive).toHaveBeenCalledOnce();
   });
 });
