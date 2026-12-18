@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { getLocalDateString } from "../date";
-import type { PomodoroLog } from "../../types";
+import { widgetDaySummary } from "../widgetDaySummary";
+import type { PomodoroLog, Task } from "../../types";
 
 describe("widget pomodoro log & focus statistics sync", () => {
   const mockStore: Record<string, string> = {};
@@ -26,52 +26,27 @@ describe("widget pomodoro log & focus statistics sync", () => {
     vi.stubGlobal("localStorage", storageMock);
   });
 
-  it("calculates today's pomodoros and focus minutes correctly from logs", () => {
-    const todayStr = getLocalDateString();
-    const yesterday = new Date();
-    yesterday.setDate(yesterday.getDate() - 1);
-
+  it("counts local-day focus in minutes, excluding breaks and adjacent days", () => {
+    const midnight = new Date(2026, 11, 16).getTime();
     const logs: PomodoroLog[] = [
-      {
-        id: "pomo-1",
-        timestamp: Date.now(),
-        duration: 25,
-        taskId: "task-1",
-        taskTitle: "任务1",
-      },
-      {
-        id: "pomo-2",
-        timestamp: Date.now() - 3600 * 1000,
-        duration: 30,
-        taskId: "task-2",
-        taskTitle: "任务2",
-      },
-      {
-        id: "pomo-break",
-        timestamp: Date.now() - 1800 * 1000,
-        duration: 5,
-        taskId: "break-micro",
-        taskTitle: "休息",
-      },
-      {
-        id: "pomo-yesterday",
-        timestamp: yesterday.getTime(),
-        duration: 25,
-        taskId: "task-3",
-        taskTitle: "昨天任务",
-      },
+      { id: "a", timestamp: midnight, duration: 1500, taskId: "task-1" },
+      { id: "b", timestamp: midnight + 3600000, duration: 1800 },
+      { id: "pause", timestamp: midnight + 1800000, duration: 300, taskId: "break-micro" },
+      { id: "old", timestamp: midnight - 1, duration: 900 },
+      { id: "next", timestamp: new Date(2026, 11, 17).getTime(), duration: 600 },
     ];
-
-    const todayLogs = logs.filter((log) => {
-      const logDate = getLocalDateString(new Date(log.timestamp));
-      return logDate === todayStr && !log.taskId?.startsWith("break");
+    expect(widgetDaySummary([], logs, "2026-12-16")).toMatchObject({
+      todayPomodoros: 2,
+      todayFocusMinutes: 55,
     });
+  });
 
-    const todayPomodoros = todayLogs.length;
-    const todayFocusMinutes = todayLogs.reduce((acc, log) => acc + log.duration, 0);
-
-    expect(todayPomodoros).toBe(2);
-    expect(todayFocusMinutes).toBe(55);
+  it("refreshes due tasks across midnight without changing the task list", () => {
+    const base: Task = { id: "a", title: "Read", category: "important-not-urgent" };
+    const tasks = [base, { ...base, id: "b", dueDate: "2026-12-16" }];
+    expect(widgetDaySummary(tasks, [], "2026-12-15").dueTasks).toEqual([]);
+    expect(widgetDaySummary(tasks, [], "2026-12-16").dueTasks).toEqual([tasks[1]]);
+    expect(widgetDaySummary(tasks, [], "2026-12-17").dueTasks).toEqual([tasks[1]]);
   });
 
   it("correctly syncs and deduplicates logs across window sync events", () => {

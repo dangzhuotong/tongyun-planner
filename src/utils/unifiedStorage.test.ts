@@ -50,6 +50,25 @@ it("retries a failed SQLite mirror write on the next explicit flush", async () =
   }
 });
 
+it("keeps a plugin toggle written before the SQLite mirror is installed", async () => {
+  db.select.mockResolvedValue([
+    {
+      key: "tongyun_plugin_host_v1",
+      value: JSON.stringify({ "org.tongyun.news": { enabled: true } }),
+    },
+  ]);
+  const mirror = new UnifiedStorage();
+  localStorage.setItem(
+    "tongyun_plugin_host_v1",
+    JSON.stringify({ "org.tongyun.news": { enabled: false } }),
+  );
+  mirror.notePendingMirror("tongyun_plugin_host_v1");
+  await mirror.init();
+  expect(JSON.parse(localStorage.getItem("tongyun_plugin_host_v1") || "{}")).toEqual({
+    "org.tongyun.news": { enabled: false },
+  });
+});
+
 it("recovers writes and removals when SQLite is still at the pre-close state", async () => {
   const stale = [
     { key: "aero_todos", value: "old" },

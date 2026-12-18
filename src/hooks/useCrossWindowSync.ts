@@ -1,6 +1,8 @@
 import React, { useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { subscribeDevSync } from "./useSync";
+import { applySubtaskEdit, parseSubtaskEdit } from "../utils/subtaskSync";
+import { applyTaskEdit, parseAddedTask, parseTaskEdit } from "../utils/taskEdit";
 import { parseTaskCompletion } from "../utils/taskCompletion";
 import type { Task, JournalEntry, Locale } from "../types";
 import type { useTasks } from "./useTasks";
@@ -74,103 +76,59 @@ export function useCrossWindowSync(
         case "snooze":
           tH.handleSnooze(p.task_id, false);
           break;
-        case "add_with_planning": {
-          try {
-            const task = JSON.parse(p.title) as Task;
-            if (task?.id !== p.task_id || typeof task.title !== "string") break;
-            tH.setTasks((prev) => {
-              if (prev.some((item) => item.id === task.id)) return prev;
-              const updated = [task, ...prev];
-              tH.saveTasks(updated);
-              return updated;
-            });
-          } catch {
-            // Ignore malformed task data.
-          }
-          break;
-        }
+        case "add_with_planning":
         case "add": {
-          tH.setTasks((prev: Task[]) => {
-            const existing = prev.find((t: Task) => t.id === p.task_id);
-            // 同步载荷只有标题等字段。本机刚派出去的卡片已经带人选 / 待跑 / 公司库 id，
-            // 不能被这条「新增」盖成普通待办，否则 Agent 看板上看不到。
-            if (
-              existing &&
-              (existing.assigneeKind === "agent" ||
-                existing.pipelineTaskId ||
-                existing.assigneeAgentId ||
-                existing.runStatus)
-            ) {
-              return prev;
-            }
-            const newTask: Task = {
-              id: p.task_id,
-              title: p.title || "无题任务",
-              notes: p.notes || undefined,
-              description: p.description || undefined,
-              category: p.category || "urgent-important",
-              dueDate: p.due_date || undefined,
-              dueTime: p.due_time || undefined,
-            };
-            const updated = [newTask, ...prev.filter((t: Task) => t.id !== newTask.id)];
-            tH.saveTasks(updated);
-            return updated;
-          });
+          const task = parseAddedTask(
+            p.action === "add_with_planning"
+              ? p.title
+              : JSON.stringify({
+                  id: p.task_id,
+                  title: p.title || "无题任务",
+                  category: p.category || "urgent-important",
+                  notes: p.notes || undefined,
+                  description: p.description || undefined,
+                  dueDate: p.due_date || undefined,
+                  dueTime: p.due_time || undefined,
+                }),
+            p.task_id,
+          );
+          if (!task || tH.completedTasks.some((item) => item.id === task.id)) break;
+          // 发起窗口已落盘。重复新增不能覆盖另一窗口的后续编辑或派活信息。
+          tH.setTasks((prev) =>
+            prev.some((item) => item.id === task.id) ? prev : [task, ...prev],
+          );
           break;
         }
         case "favorite_sync":
-          tH.setTasks((prev: Task[]) => {
-            const updated = prev.map((t) =>
-              t.id === p.task_id ? { ...t, isFavorite: p.title === "true" } : t,
-            );
-            tH.saveTasks(updated);
-            return updated;
-          });
-          break;
-        case "pin_sync":
-          tH.setTasks((prev: Task[]) => {
-            const updated = prev.map((t) =>
-              t.id === p.task_id ? { ...t, isPinned: p.title === "true" } : t,
-            );
-            tH.saveTasks(updated);
-            return updated;
-          });
-          break;
-        case "task_planning": {
-          try {
-            const data = JSON.parse(p.title);
-            tH.setTasks((prev) => {
-              const updated = prev.map((task) => task.id === p.task_id ? {
-                ...task,
-                ...("project" in data ? { project: data.project ?? undefined } : {}),
-                ...("reminderOffsets" in data ? { reminderOffsets: data.reminderOffsets ?? undefined } : {}),
-              } : task);
-              tH.saveTasks(updated);
-              return updated;
-            });
-          } catch {
-            // Ignore malformed planning metadata.
-          }
+        case "pin_sync": {
+          if (p.title !== "true" && p.title !== "false") break;
+          const key = p.action === "favorite_sync" ? "isFavorite" : "isPinned";
+          tH.setTasks((prev) =>
+            prev.map((task) =>
+              task.id === p.task_id ? { ...task, [key]: p.title === "true" } : task,
+            ),
+          );
           break;
         }
         case "update":
-          tH.setTasks((prev: Task[]) => {
-            const updated = prev.map((t) => {
-              if (t.id !== p.task_id) return t;
-              const next: Task = { ...t };
-              if (p.title != null && p.title !== "") next.title = p.title;
-              if (p.description != null) next.description = p.description || undefined;
-              if (p.category != null && p.category !== "")
-                next.category = p.category as Task["category"];
-              if (p.notes != null) next.notes = p.notes || undefined;
-              if (p.due_date != null) next.dueDate = p.due_date || undefined;
-              if (p.due_time != null) next.dueTime = p.due_time || undefined;
-              return next;
-            });
-            tH.saveTasks(updated);
-            return updated;
-          });
+        case "task_planning":
+        case "task_edit": {
+          const edit = parseTaskEdit(p);
+          if (!edit) break;
+          const apply = (prev: Task[]) => applyTaskEdit(prev, p.task_id, edit);
+          tH.setTasks(apply);
+          tH.setCompletedTasks(apply);
           break;
+        }
+        case "subtask_edit": {
+          const edit = parseSubtaskEdit(p.title);
+          if (!edit) break;
+          // 发送方已负责持久化。这里仅更新内存，避免用收方旧快照覆盖数据库。
+          const apply = (prev: Task[]) => applySubtaskEdit(prev, p.task_id, edit);
+          tH.setTasks(apply);
+          tH.setCompletedTasks(apply);
+          break;
+        }
         case "reset":
           tH.setTasks(tH.INITIAL_TASKS);
           tH.setCompletedTasks([]);

@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger";
 import type {
   CountdownEvent,
   DomainAgent,
@@ -206,7 +207,7 @@ class TaskRepository {
           });
         }),
       )
-      .catch((error) => console.error("Task repository partition sync failed", error));
+      .catch((error) => logger.error("Task repository partition sync failed", error));
   }
 
   syncActive(tasks: Task[]): void {
@@ -230,7 +231,7 @@ class TaskRepository {
           await db.execute("DELETE FROM domain_tasks WHERE id = $1", [id]);
         }),
       )
-      .catch((error) => console.error("Task repository delete failed", error));
+      .catch((error) => logger.error("Task repository delete failed", error));
   }
 
   /** 只清理用户看见的已完成项；另一个窗口可能刚完成了别的任务。 */
@@ -249,7 +250,7 @@ class TaskRepository {
           }
         }),
       )
-      .catch((error) => console.error("Task repository clear completed failed", error));
+      .catch((error) => logger.error("Task repository clear completed failed", error));
   }
 
   async load(): Promise<{ tasks: Task[]; completed: Task[] } | null> {
@@ -412,7 +413,7 @@ class TaskRepository {
           });
         }),
       )
-      .catch((error) => console.error("Task repository sync failed", error));
+      .catch((error) => logger.error("Task repository sync failed", error));
   }
 }
 
@@ -574,7 +575,7 @@ class JournalRepository {
           });
         }),
       )
-      .catch((error) => console.error("Journal repository sync failed", error));
+      .catch((error) => logger.error("Journal repository sync failed", error));
   }
 
   upsert(entry: JournalEntry): void {
@@ -622,7 +623,7 @@ class JournalRepository {
             .catch(() => undefined);
         }),
       )
-      .catch((error) => console.error("Journal repository upsert failed", error));
+      .catch((error) => logger.error("Journal repository upsert failed", error));
   }
 
   delete(id: string): void {
@@ -639,7 +640,7 @@ class JournalRepository {
           await db.execute("DELETE FROM domain_journal WHERE id = $1", [id]).catch(() => undefined);
         }),
       )
-      .catch((error) => console.error("Journal repository delete failed", error));
+      .catch((error) => logger.error("Journal repository delete failed", error));
   }
 }
 
@@ -714,7 +715,7 @@ class AgentRepository {
           return this.cachedAgents;
         }
       } catch (e) {
-        console.warn("Failed to load agents from db, falling back to local storage", e);
+        logger.warn("Failed to load agents from db, falling back to local storage", e);
       }
     }
     this.cachedAgents = this.readFromLocalStorage();
@@ -754,7 +755,7 @@ class AgentRepository {
             .catch(() => undefined);
         }),
       )
-      .catch((err) => console.error("AgentRepository save failed", err));
+      .catch((err) => logger.error("AgentRepository save failed", err));
     return this.queue;
   }
 
@@ -773,7 +774,7 @@ class AgentRepository {
           await db.execute("DELETE FROM domain_agents WHERE id = $1", [id]).catch(() => undefined);
         }),
       )
-      .catch((err) => console.error("AgentRepository delete failed", err));
+      .catch((err) => logger.error("AgentRepository delete failed", err));
     return this.queue;
   }
 
@@ -846,7 +847,7 @@ class DispatchRepository {
           return this.cachedDispatches;
         }
       } catch (e) {
-        console.warn("Failed to load dispatches from db, falling back to local storage", e);
+        logger.warn("Failed to load dispatches from db, falling back to local storage", e);
       }
     }
     this.cachedDispatches = this.readFromLocalStorage();
@@ -918,7 +919,7 @@ class DispatchRepository {
             .catch(() => undefined);
         }),
       )
-      .catch((err) => console.error("DispatchRepository recordDispatch failed", err));
+      .catch((err) => logger.error("DispatchRepository recordDispatch failed", err));
 
     return dispatch;
   }
@@ -958,7 +959,7 @@ class DispatchRepository {
             .catch(() => undefined);
         }),
       )
-      .catch((err) => console.error("DispatchRepository cancelDispatch failed", err));
+      .catch((err) => logger.error("DispatchRepository cancelDispatch failed", err));
     return this.queue;
   }
 
@@ -1000,7 +1001,7 @@ class DispatchRepository {
             .catch(() => undefined);
         }),
       )
-      .catch((err) => console.error("DispatchRepository updateStatus failed", err));
+      .catch((err) => logger.error("DispatchRepository updateStatus failed", err));
     return this.queue;
   }
 
@@ -1088,7 +1089,7 @@ class StickyNoteRepository {
           }
         }),
       )
-      .catch((e) => console.error("StickyNoteRepository sync failed", e));
+      .catch((e) => logger.error("StickyNoteRepository sync failed", e));
   }
 }
 
@@ -1182,7 +1183,7 @@ class CountdownRepository {
           }
         }),
       )
-      .catch((e) => console.error("CountdownRepository sync failed", e));
+      .catch((e) => logger.error("CountdownRepository sync failed", e));
   }
 }
 
@@ -1280,7 +1281,7 @@ class TimeBlockRepository {
           }
         }),
       )
-      .catch((e) => console.error("TimeBlockRepository sync failed", e));
+      .catch((e) => logger.error("TimeBlockRepository sync failed", e));
   }
 }
 
@@ -1369,7 +1370,7 @@ class PomodoroRepository {
           }
         }),
       )
-      .catch((e) => console.error("PomodoroRepository sync failed", e));
+      .catch((e) => logger.error("PomodoroRepository sync failed", e));
   }
 }
 
@@ -1461,7 +1462,7 @@ class HabitRepository {
           }
         }),
       )
-      .catch((e) => console.error("HabitRepository sync failed", e));
+      .catch((e) => logger.error("HabitRepository sync failed", e));
   }
 }
 

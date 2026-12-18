@@ -20,6 +20,7 @@ import {
   Volume2,
   Archive,
   Newspaper,
+  Puzzle,
   BookOpen,
   Sunset,
   Zap,
@@ -28,17 +29,25 @@ import {
   ExternalLink,
 } from "lucide-react";
 import type { AppTab, AlertSoundType } from "../types";
+import type { MainSlot } from "../plugins/host/slots";
+import { usePluginHost } from "../plugins/host/PluginHostContext";
 import { audioEngine } from "../utils/audioEngine";
 import { autoNoiseToggleAction } from "../utils/noisePolicy";
 import { useTranslation } from "../i18n/LanguageContext";
 import { usePomodoroContext } from "../context/PomodoroContext";
-import { NOISE_DEFINITIONS, getVisibleNoises } from "../constants";
+import { NOISE_DEFINITIONS, getVisibleNoises, subscribeVisibleNoises } from "../constants";
+import { loadCustomNoiseLinks } from "../utils/customNoise";
+import { setExternalPlayerVolume } from "../utils/externalPlayer";
 import { CustomNoiseWindow } from "./CustomNoiseWindow";
 import logo from "../assets/logo.png";
 
+function isCoreTab(group: readonly AppTab[], slot: MainSlot): boolean {
+  return (group as readonly string[]).includes(slot);
+}
+
 interface SidebarProps {
-  activeTab: AppTab;
-  setActiveTab: (tab: AppTab) => void;
+  activeTab: MainSlot;
+  setActiveTab: (tab: MainSlot) => void;
   progressPercentage: number;
   completedTasksCount: number;
   tasksCount: number;
@@ -90,6 +99,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     onOpenEnergyTimeBlock,
     onOpenQuickCapture,
   }) => {
+    const { host } = usePluginHost();
+    const pluginItems = host.sidebarItems();
     const {
       pomodoroIsActive,
       setPomodoroIsActive,
@@ -137,15 +148,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     const s = t.sidebar;
     const [editingMinutes, setEditingMinutes] = useState<string | null>(null);
 
-    // Sidebar 随番茄钟每秒重渲染，噪音可见列表只读一次 localStorage，避免每秒 JSON.parse
-    const [visibleNoiseDefs] = useState(() => {
-      const visibleIds = getVisibleNoises();
-      return NOISE_DEFINITIONS.filter((def) => visibleIds.includes(def.id)).map((def) => ({
-        id: def.id,
-        labelKey: def.labelKey,
-        titleKey: def.titleKey,
-      }));
-    });
+    const [visibleIds, setVisibleIds] = useState(getVisibleNoises);
+    const visibleNoiseDefs = NOISE_DEFINITIONS.filter((def) => visibleIds.includes(def.id));
+    useEffect(() => subscribeVisibleNoises(() => setVisibleIds(getVisibleNoises())), []);
+    useEffect(() => {
+      void setExternalPlayerVolume(noiseVolume);
+    }, [noiseVolume]);
 
     // Sidebar collapse state
     const [isCollapsed, setIsCollapsed] = useState(() => {
@@ -164,9 +172,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     }`;
 
     // Sub-navigation expansion states
-    const [tasksExpanded, setTasksExpanded] = useState(() => TASKS_GROUP.includes(activeTab));
-    const [focusExpanded, setFocusExpanded] = useState(() => FOCUS_GROUP.includes(activeTab));
-    const [archiveExpanded, setArchiveExpanded] = useState(() => ARCHIVE_GROUP.includes(activeTab));
+    const [tasksExpanded, setTasksExpanded] = useState(() => isCoreTab(TASKS_GROUP, activeTab));
+    const [focusExpanded, setFocusExpanded] = useState(() => isCoreTab(FOCUS_GROUP, activeTab));
+    const [archiveExpanded, setArchiveExpanded] = useState(() =>
+      isCoreTab(ARCHIVE_GROUP, activeTab),
+    );
     const [noiseControlsExpanded, setNoiseControlsExpanded] = useState(false);
     const [customNoiseOpen, setCustomNoiseOpen] = useState(false);
 
@@ -177,6 +187,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     }, [externalPlaySignal]);
 
     const isAnyNoisePlaying = isPlayingNoise || isPlayingExternalNoise;
+    const startSelectedNoise = (volume: number) => {
+      if (noiseSource === "external" && loadCustomNoiseLinks().length > 0) {
+        startExternalNoise();
+        setCustomNoiseOpen(true);
+      } else {
+        startNoise(selectedNoiseType, volume);
+      }
+    };
 
     const commitMinutes = (raw: string) => {
       const val = parseInt(raw, 10);
@@ -212,7 +230,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
       label,
       count,
     }: {
-      tab: AppTab;
+      tab: MainSlot;
       icon: React.ReactNode;
       label: string;
       count?: number | null;
@@ -384,12 +402,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                 onToggle={() => {
                   if (!tasksExpanded) {
                     setTasksExpanded(true);
-                    if (!TASKS_GROUP.includes(activeTab)) setActiveTab("matrix");
+                    if (!isCoreTab(TASKS_GROUP, activeTab)) setActiveTab("matrix");
                   } else {
                     setTasksExpanded(false);
                   }
                 }}
-                isGroupActive={TASKS_GROUP.includes(activeTab)}
+                isGroupActive={isCoreTab(TASKS_GROUP, activeTab)}
                 count={tasksCount}
                 groupDefaultTab="matrix"
               />
@@ -411,12 +429,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                 onToggle={() => {
                   if (!focusExpanded) {
                     setFocusExpanded(true);
-                    if (!FOCUS_GROUP.includes(activeTab)) setActiveTab("analytics");
+                    if (!isCoreTab(FOCUS_GROUP, activeTab)) setActiveTab("analytics");
                   } else {
                     setFocusExpanded(false);
                   }
                 }}
-                isGroupActive={FOCUS_GROUP.includes(activeTab)}
+                isGroupActive={isCoreTab(FOCUS_GROUP, activeTab)}
                 groupDefaultTab="analytics"
               />
               {!isCollapsed && focusExpanded && (
@@ -442,12 +460,20 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
               count={null}
             />
 
-            {/* 4.5. News / RSS */}
-            <NavButton
-              tab="news"
-              icon={<Newspaper className="w-4 h-4" />}
-              label={s.news || "朝花夕拾"}
-            />
+            {pluginItems.map((item) => (
+              <NavButton
+                key={item.slot}
+                tab={item.slot}
+                icon={
+                  item.icon === "puzzle" ? (
+                    <Puzzle className="w-4 h-4" />
+                  ) : (
+                    <Newspaper className="w-4 h-4" />
+                  )
+                }
+                label={item.label}
+              />
+            ))}
 
             {/* 5. Archive (expandable: Completed / Countdown) */}
             <div>
@@ -458,12 +484,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                 onToggle={() => {
                   if (!archiveExpanded) {
                     setArchiveExpanded(true);
-                    if (!ARCHIVE_GROUP.includes(activeTab)) setActiveTab("completed");
+                    if (!isCoreTab(ARCHIVE_GROUP, activeTab)) setActiveTab("completed");
                   } else {
                     setArchiveExpanded(false);
                   }
                 }}
-                isGroupActive={ARCHIVE_GROUP.includes(activeTab)}
+                isGroupActive={isCoreTab(ARCHIVE_GROUP, activeTab)}
                 count={completedTasksCount}
                 groupDefaultTab="completed"
               />
@@ -875,12 +901,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                         if (isAnyNoisePlaying) {
                           stopNoise();
                         } else {
-                          if (noiseSource === "external") {
-                            startExternalNoise();
-                            setCustomNoiseOpen(true);
-                          } else {
-                            startNoise(selectedNoiseType, noiseVolume);
-                          }
+                          startSelectedNoise(noiseVolume);
                         }
                       }}
                       className={`px-2 py-0.5 rounded-md border text-[9px] font-semibold transition-all cursor-pointer ${
@@ -931,12 +952,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                           setNoiseVolume(val);
                           audioEngine.setVolume(val);
                           if (!isAnyNoisePlaying && val > 0) {
-                            if (noiseSource === "external") {
-                              startExternalNoise();
-                              setCustomNoiseOpen(true);
-                            } else {
-                              startNoise(selectedNoiseType, val);
-                            }
+                            startSelectedNoise(val);
                           }
                         }}
                         className="flex-grow accent-[#4D7C5D] h-0.5 bg-slate-100 dark:bg-[#2A2D35] rounded-lg cursor-pointer"
@@ -961,12 +977,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                             isBreak: pomodoroIsBreak,
                           });
                           if (action === "start") {
-                            if (noiseSource === "external") {
-                              startExternalNoise();
-                              setCustomNoiseOpen(true);
-                            } else {
-                              startNoise(selectedNoiseType, noiseVolume);
-                            }
+                            startSelectedNoise(noiseVolume);
                           } else if (action === "stop") {
                             stopNoise("auto");
                           }
@@ -1180,14 +1191,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
           <CustomNoiseWindow
             onClose={() => setCustomNoiseOpen(false)}
             stopSignal={noiseStartSignal + externalStopSignal}
-            playSignal={externalPlaySignal}
+            playing={isPlayingExternalNoise}
             volume={noiseVolume}
             visible={customNoiseOpen}
             onStartExternal={(id) => {
               startExternalNoise(id, { echo: false });
             }}
-            onStopExternal={() => {
-              setIsPlayingExternalNoise(false);
+            onStopExternal={(reason) => {
+              if (reason === "manual") stopNoise("manual");
+              else setIsPlayingExternalNoise(false);
             }}
           />
         )}

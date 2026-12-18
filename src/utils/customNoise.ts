@@ -68,12 +68,13 @@ function parseYouTube(url: URL): ParseCustomNoiseResult | null {
   if (!YOUTUBE_HOSTS.has(host)) return null;
   let id = "";
   if (host === "youtu.be" || host === "www.youtu.be") {
-    id = url.pathname.split("/").filter(Boolean)[0] ?? "";
+    const segments = url.pathname.split("/").filter(Boolean);
+    if (segments.length === 1) id = segments[0];
   } else if (url.pathname === "/watch") {
     id = url.searchParams.get("v") ?? "";
   } else {
     const segments = url.pathname.split("/").filter(Boolean);
-    if (["shorts", "embed", "live"].includes(segments[0])) {
+    if (segments.length === 2 && ["shorts", "embed", "live"].includes(segments[0])) {
       id = segments[1] ?? "";
     }
   }
@@ -98,22 +99,22 @@ function parseBilibili(url: URL): ParseCustomNoiseResult | null {
   }
   let bvid = "";
   let aid = "";
-  let page: string;
+  const page = url.searchParams.get("p") ?? url.searchParams.get("page") ?? "1";
   if (BILIBILI_PLAYER_HOSTS.has(host)) {
     bvid = url.searchParams.get("bvid") ?? "";
     aid = url.searchParams.get("aid") ?? "";
-    page = url.searchParams.get("p") ?? "1";
+    if (bvid && !/^BV[0-9A-Za-z]{10}$/i.test(bvid)) bvid = "";
+    if (aid && !/^[1-9]\d*$/.test(aid)) aid = "";
   } else if (BILIBILI_HOSTS.has(host)) {
-    const match = url.pathname.match(/\/video\/(BV[0-9A-Za-z]{10}|av\d+)/i);
+    const match = url.pathname.match(/\/video\/(BV[0-9A-Za-z]{10}|av[1-9]\d*)(?:\/|$)/i);
     if (!match) return { ok: false, error: "unsupported" };
     if (/^av/i.test(match[1])) aid = match[1].slice(2);
     else bvid = match[1];
-    page = url.searchParams.get("p") ?? "1";
   } else {
     return null;
   }
   if (!bvid && !aid) return { ok: false, error: "unsupported" };
-  const params = new URLSearchParams({ autoplay: "1", danmaku: "0", p: page });
+  const params = new URLSearchParams({ autoplay: "1", danmaku: "0", p: /^[1-9]\d*$/.test(page) ? page : "1" });
   if (bvid) params.set("bvid", bvid);
   else params.set("aid", aid);
   return {
@@ -129,7 +130,13 @@ function parseBilibili(url: URL): ParseCustomNoiseResult | null {
 
 function parseDirectMedia(url: URL): ParseCustomNoiseResult | null {
   if (!MEDIA_EXTENSION.test(url.pathname)) return null;
-  const filename = decodeURIComponent(url.pathname.split("/").filter(Boolean).pop() ?? "");
+  // 文件名仅用于显示，不能因百分号或非 UTF-8 编码丢掉可播放的原始地址。
+  let filename = url.pathname.split("/").pop() ?? "";
+  try {
+    filename = decodeURIComponent(filename);
+  } catch {
+    // 保留原始文件名。
+  }
   return {
     ok: true,
     link: {

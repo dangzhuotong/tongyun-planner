@@ -1,3 +1,4 @@
+import { logger } from "./logger";
 type PendingValue = unknown;
 
 const pending = new Map<string, PendingValue>();
@@ -22,7 +23,7 @@ function flushPendingStorage(): void {
     try {
       localStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value));
     } catch (error) {
-      console.error(`Deferred storage write failed for "${key}"`, error);
+      logger.error(`Deferred storage write failed for "${key}"`, error);
     }
   }
   pending.clear();

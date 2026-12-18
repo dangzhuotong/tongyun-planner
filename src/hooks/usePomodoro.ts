@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef } from "react";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { AlertSoundType, PomodoroLog } from "../types";
 import { useSync } from "./useSync";
 import { audioEngine } from "../utils/audioEngine";
@@ -142,11 +143,13 @@ export function usePomodoro() {
       session: number,
       tId?: string | null,
       tTitle?: string | null,
+      timing?: { remoteOnly?: boolean; endTime?: number },
     ) => {
       const finalTaskId = tId !== undefined ? tId : pomodoroTaskId;
       const finalTaskTitle = tTitle !== undefined ? tTitle : pomodoroTaskTitle;
-      const endTime = active ? Date.now() + timeLeft * 1000 : null;
-      setPomodoroEndTime(endTime);
+      // 前台微休息时只暂停其他窗口。本地继续持有本轮截止时间，结束后两端用同一毫秒值。
+      const endTime = active ? (timing?.endTime ?? Date.now() + timeLeft * 1000) : null;
+      if (!timing?.remoteOnly) setPomodoroEndTime(endTime);
       const data = JSON.stringify({
         active,
         timeLeft,
@@ -189,8 +192,6 @@ export function usePomodoro() {
       setPomodoroIsBreak(false);
       const nextTime = focusDuration * 60;
       setPomodoroTimeLeft(nextTime);
-      const endTime = Date.now() + nextTime * 1000;
-      setPomodoroEndTime(endTime);
       syncPomodoro(
         true,
         nextTime,
@@ -203,6 +204,13 @@ export function usePomodoro() {
       );
       // 在用户手势上下文中预热并激活 AudioContext，确保后续微休息在无手势定时器下 100% 能够发声
       void audioEngine.ensureAudioContext();
+      // 主窗口收到挂件发来的 pomodoro_sync 会负责起停白噪音。
+      // 挂件另播一份时，主窗口暂停或静音都无法关闭这一份。
+      try {
+        if (getCurrentWebviewWindow().label === "widget") return;
+      } catch {
+        // 浏览器预览没有 Tauri 窗口。
+      }
 
       const target = resolveAutoNoiseTarget({
         autoNoiseEnabled,
@@ -241,10 +249,12 @@ export function usePomodoro() {
     audioEngine.playCompletionSound(soundType);
   }, [alertSoundType]);
 
-  const startNoise = useCallback((type: string, volume: number) => {
-    noiseManuallyStoppedRef.current = false;
-    setNoiseSourceState("internal");
-    saveNoiseSource("internal");
+  const startNoise = useCallback((type: string, volume: number, options?: { preview?: boolean }) => {
+    if (!options?.preview) {
+      noiseManuallyStoppedRef.current = false;
+      setNoiseSourceState("internal");
+      saveNoiseSource("internal");
+    }
     setIsPlayingExternalNoise(false);
     setExternalStopSignal((s) => s + 1);
     audioEngine.startNoise(type, volume);

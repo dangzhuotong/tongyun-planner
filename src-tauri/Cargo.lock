@@ -5485,7 +5485,7 @@ checksum = "756daf9b1013ebe47a8776667b466417e2d4c5679d441c26230efd9ef78692db"
 
 [[package]]
 name = "tongyun-planner"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5496,6 +5496,7 @@ dependencies = [
  "sha2",
  "sqlx",
  "subtle",
+ "tao",
  "tauri",
  "tauri-build",
  "tauri-plugin-notification",
@@ -5507,6 +5508,7 @@ dependencies = [
  "tokio",
  "tower",
  "uuid",
+ "wry",
 ]
 
 [[package]]
