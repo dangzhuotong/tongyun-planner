@@ -89,6 +89,31 @@ describe("parseCustomNoiseUrl", () => {
     }
   });
 
+  it("有损坏的百分号编码也可以添加媒体，不影响签名参数", () => {
+    const url = "https://example.org/rain%ZZ.mp3?token=a%2Bb";
+    expect(parseCustomNoiseUrl(url)).toMatchObject({
+      ok: true, link: { kind: "media", title: "rain%ZZ.mp3", embedUrl: url },
+    });
+  });
+
+  it("识别 B 站嵌入链接中的 page 分集，并与 p 分集去重", () => {
+    const video = "https://www.bilibili.com/video/BV1ue4y167SD?p=2";
+    const { links } = appendCustomNoiseLink([], video, "rain");
+    const embed = "https://player.bilibili.com/player.html?bvid=BV1ue4y167SD&page=2";
+    expect(appendCustomNoiseLink(links, embed, "copy").error).toBe("duplicate");
+    expect(appendCustomNoiseLink(links, embed + "&p=3", "next").links).toHaveLength(2);
+  });
+
+  it("不截取损坏的视频编号，也不把无效播放器地址当音源", () => {
+    for (const url of [
+      "https://bilibili.com/video/BV1ue4y167SDextra",
+      "https://bilibili.com/video/av123abc",
+      "https://player.bilibili.com/player.html?aid=NaN",
+      "https://player.bilibili.com/player.html?bvid=broken",
+      "https://youtu.be/xliiGJNlnal/wrong",
+    ]) expect(parseCustomNoiseUrl(url)).toEqual({ ok: false, error: "unsupported" });
+  });
+
   it("缺少协议时按 https 补全", () => {
     const result = parseCustomNoiseUrl("www.bilibili.com/video/BV1GJ411x7h7");
     expect(result.ok).toBe(true);

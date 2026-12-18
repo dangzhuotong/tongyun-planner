@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger";
 import React, { useState } from "react";
 import { Sparkles, PenLine } from "lucide-react";
 import type { Task, CustomizationConfig } from "../types";
@@ -56,7 +57,7 @@ const ProseCardInner: React.FC<ProseCardProps & { today: string; localeKey: stri
         );
       }
     } catch (error) {
-      console.error("AI prose generation failed", error);
+      logger.error("AI prose generation failed", error);
       setProseError(describeAIError(error, localeKey));
     }
     setProseLoading(false);

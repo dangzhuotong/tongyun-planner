@@ -1,3 +1,4 @@
+import { logger } from "../../utils/logger";
 import type { Article } from "./types";
 
 const TAG_RE = /<[^>]*>/g;
@@ -359,7 +360,7 @@ export function parseRSSXML(xmlText: string): Article[] {
 
     return [];
   } catch (e) {
-    console.error("RSS parsing error", e);
+    logger.error("RSS parsing error", e);
     return [];
   }
 }

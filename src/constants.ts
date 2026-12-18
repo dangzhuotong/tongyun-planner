@@ -281,19 +281,31 @@ export const NOISE_DEFINITIONS: NoiseDefinition[] = [
 ];
 
 export function getVisibleNoises(): string[] {
-  const stored = localStorage.getItem("tongyun_visible_noises");
-  if (stored) {
-    try {
-      return JSON.parse(stored);
-    } catch {
-      /* fall through */
-    }
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem("tongyun_visible_noises") ?? "null");
+    if (Array.isArray(stored) && stored.every((id) => typeof id === "string")) return stored;
+  } catch {
+    // 本机设置损坏时仍可打开侧栏和设置页。
   }
   return NOISE_DEFINITIONS.map((n) => n.id);
 }
 
 export function setVisibleNoises(ids: string[]): void {
   localStorage.setItem("tongyun_visible_noises", JSON.stringify(ids));
+  // 同一个窗口写 localStorage 不会触发 storage 事件。
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("visible-noises-changed"));
+}
+
+export function subscribeVisibleNoises(refresh: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === "tongyun_visible_noises" || event.key === null) refresh();
+  };
+  window.addEventListener("visible-noises-changed", refresh);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener("visible-noises-changed", refresh);
+    window.removeEventListener("storage", onStorage);
+  };
 }
 
 /** AI 象限分类默认 System Prompt */

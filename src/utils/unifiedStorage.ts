@@ -1,3 +1,4 @@
+import { logger } from "./logger";
 import { initializeDomainDatabase } from "../data/domainDatabase";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -171,7 +172,7 @@ export class UnifiedStorage {
       await initializeDomainDatabase();
       this.initialized = true;
     } catch (e) {
-      console.warn("SQLite init failed, localStorage only", e);
+      logger.warn("SQLite init failed, localStorage only", e);
     } finally {
       this.overrideLocalStorage();
       if (this.dirtyKeys.size) this.scheduleFlush();
@@ -265,7 +266,7 @@ export class UnifiedStorage {
           }
         } catch (e) {
           this.dirtyKeys.add(key);
-          console.error(`SQLite flush failed for "${key}"`, e);
+          logger.error(`SQLite flush failed for "${key}"`, e);
         }
       }
     });

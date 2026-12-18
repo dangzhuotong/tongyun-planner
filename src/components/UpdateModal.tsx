@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger";
 import React, { useState } from "react";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { Sparkles, Download, AlertCircle, Loader2 } from "lucide-react";
@@ -26,7 +27,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ update, onClose }) => 
         }
       });
     } catch (err: any) {
-      console.error("[Updater] Install failed:", err);
+      logger.error("[Updater] Install failed:", err);
       setError(err?.message || String(err));
       setInstalling(false);
     }

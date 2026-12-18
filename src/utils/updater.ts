@@ -1,3 +1,4 @@
+import { logger } from "./logger";
 import type { Update } from "@tauri-apps/plugin-updater";
 
 export const isTauri = () =>
@@ -21,7 +22,7 @@ export async function checkForAppUpdate(): Promise<Update | null> {
     const update = await check();
     return update;
   } catch (err) {
-    console.error("[Updater] Check error:", err);
+    logger.error("[Updater] Check error:", err);
     throw err;
   }
 }
@@ -50,6 +51,6 @@ export async function downloadAndInstallAppUpdate(
     const { relaunch } = await import("@tauri-apps/plugin-process");
     await relaunch();
   } catch (err) {
-    console.warn("[Updater] Relaunch error (app may have exited automatically):", err);
+    logger.warn("[Updater] Relaunch error (app may have exited automatically):", err);
   }
 }

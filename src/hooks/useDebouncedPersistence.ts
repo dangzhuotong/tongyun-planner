@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger";
 import { useEffect, useRef } from "react";
 import { registerPersistenceFlusher } from "../utils/deferredStorage";
 
@@ -23,7 +24,7 @@ export function useDebouncedPersistence<T>(value: T, key: string, delay = 250, e
       try {
         localStorage.setItem(key, JSON.stringify(valueRef.current));
       } catch (e) {
-        console.error("持久化失败", key, e);
+        logger.error("持久化失败", key, e);
       }
     }
   };
@@ -41,7 +42,7 @@ export function useDebouncedPersistence<T>(value: T, key: string, delay = 250, e
       try {
         localStorage.setItem(key, JSON.stringify(value));
       } catch (e) {
-        console.error("持久化失败", key, e);
+        logger.error("持久化失败", key, e);
       }
     }, delay);
   }, [value, key, delay, enabled]);

@@ -1,3 +1,4 @@
+import { logger } from "../../utils/logger";
 import React, { useState } from "react";
 import { Sparkles, Save, Link2, RefreshCw } from "lucide-react";
 import type { CustomizationConfig } from "../../types";
@@ -103,7 +104,7 @@ export const AISettingsPanel: React.FC<AISettingsPanelProps> = ({
         "success",
       );
     } catch (e: any) {
-      console.error(e);
+      logger.error("AI connection test failed", e);
       triggerToast(`${s.aiTestFail}: ${e.message || e}`, "error");
     } finally {
       setIsAiTesting(false);
