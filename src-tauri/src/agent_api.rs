@@ -236,9 +236,9 @@ fn reserve_create(
     key: &str,
     call: &Call,
     id: &str,
-) -> Result<(PathBuf, Receipt), Response> {
+) -> Result<(PathBuf, Receipt), Box<Response>> {
     use StatusCode as S;
-    let failed = || error(S::SERVICE_UNAVAILABLE, "receipt_unavailable", Some(id));
+    let failed = || Box::new(error(S::SERVICE_UNAVAILABLE, "receipt_unavailable", Some(id)));
     fs::create_dir_all(&bridge.receipts).map_err(|_| failed())?;
     let path = bridge
         .receipts
@@ -248,11 +248,11 @@ fn reserve_create(
         Ok(raw) => {
             let saved: Receipt = serde_json::from_slice(&raw).map_err(|_| failed())?;
             if saved.fingerprint != fingerprint {
-                return Err(error(
+                return Err(Box::new(error(
                     S::CONFLICT,
                     "request_key_reused",
                     Some(&saved.request_id),
-                ));
+                )));
             }
             let response = match saved.data {
                 Some(data) => respond(
@@ -261,7 +261,7 @@ fn reserve_create(
                 ),
                 None => error(S::CONFLICT, "outcome_unknown", Some(&saved.request_id)),
             };
-            return Err(response);
+            return Err(Box::new(response));
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(_) => return Err(failed()),
@@ -380,7 +380,7 @@ async fn handle(State(bridge): State<Bridge>, req: Request<Body>) -> Response {
                     "receipt_rejected"
                 };
                 let _ = audit(&bridge, &id_string, &grant, op, outcome);
-                return response;
+                return *response;
             }
         }
     } else {

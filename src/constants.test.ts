@@ -3,6 +3,7 @@ import {
   extractJournalTags,
   getDueDateCountdown,
   getVisibleNoises,
+  subscribeVisibleNoises,
   setVisibleNoises,
   NOISE_DEFINITIONS,
   PLANNER_COLORS,
@@ -121,6 +122,27 @@ describe("constants & pure helpers", () => {
     it("should default to all defined noise IDs when none stored", () => {
       const noises = getVisibleNoises();
       expect(noises).toEqual(NOISE_DEFINITIONS.map((n) => n.id));
+    });
+
+    it("invalid preferences fall back to defaults, an empty selection stays empty", () => {
+      for (const value of ["{}", "null", '"rain"', "[42]"]) {
+        mockStore.tongyun_visible_noises = value;
+        expect(getVisibleNoises()).toEqual(NOISE_DEFINITIONS.map((n) => n.id));
+      }
+      setVisibleNoises([]);
+      expect(getVisibleNoises()).toEqual([]);
+    });
+
+    it("notifies the mounted sidebar immediately and stops after unsubscribe", () => {
+      vi.stubGlobal("window", new EventTarget());
+      const selections: string[][] = [];
+      const stop = subscribeVisibleNoises(() => selections.push(getVisibleNoises()));
+      setVisibleNoises(["rain"]);
+      setVisibleNoises([]);
+      stop();
+      setVisibleNoises(["wind"]);
+      expect(selections).toEqual([["rain"], []]);
+      vi.unstubAllGlobals();
     });
 
     it("should store and retrieve customized visible noises", () => {

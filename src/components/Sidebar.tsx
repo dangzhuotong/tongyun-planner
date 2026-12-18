@@ -35,7 +35,9 @@ import { audioEngine } from "../utils/audioEngine";
 import { autoNoiseToggleAction } from "../utils/noisePolicy";
 import { useTranslation } from "../i18n/LanguageContext";
 import { usePomodoroContext } from "../context/PomodoroContext";
-import { NOISE_DEFINITIONS, getVisibleNoises } from "../constants";
+import { NOISE_DEFINITIONS, getVisibleNoises, subscribeVisibleNoises } from "../constants";
+import { loadCustomNoiseLinks } from "../utils/customNoise";
+import { setExternalPlayerVolume } from "../utils/externalPlayer";
 import { CustomNoiseWindow } from "./CustomNoiseWindow";
 import logo from "../assets/logo.png";
 
@@ -146,15 +148,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     const s = t.sidebar;
     const [editingMinutes, setEditingMinutes] = useState<string | null>(null);
 
-    // Sidebar 随番茄钟每秒重渲染，噪音可见列表只读一次 localStorage，避免每秒 JSON.parse
-    const [visibleNoiseDefs] = useState(() => {
-      const visibleIds = getVisibleNoises();
-      return NOISE_DEFINITIONS.filter((def) => visibleIds.includes(def.id)).map((def) => ({
-        id: def.id,
-        labelKey: def.labelKey,
-        titleKey: def.titleKey,
-      }));
-    });
+    const [visibleIds, setVisibleIds] = useState(getVisibleNoises);
+    const visibleNoiseDefs = NOISE_DEFINITIONS.filter((def) => visibleIds.includes(def.id));
+    useEffect(() => subscribeVisibleNoises(() => setVisibleIds(getVisibleNoises())), []);
+    useEffect(() => {
+      void setExternalPlayerVolume(noiseVolume);
+    }, [noiseVolume]);
 
     // Sidebar collapse state
     const [isCollapsed, setIsCollapsed] = useState(() => {
@@ -188,6 +187,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     }, [externalPlaySignal]);
 
     const isAnyNoisePlaying = isPlayingNoise || isPlayingExternalNoise;
+    const startSelectedNoise = (volume: number) => {
+      if (noiseSource === "external" && loadCustomNoiseLinks().length > 0) {
+        startExternalNoise();
+        setCustomNoiseOpen(true);
+      } else {
+        startNoise(selectedNoiseType, volume);
+      }
+    };
 
     const commitMinutes = (raw: string) => {
       const val = parseInt(raw, 10);
@@ -894,12 +901,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                         if (isAnyNoisePlaying) {
                           stopNoise();
                         } else {
-                          if (noiseSource === "external") {
-                            startExternalNoise();
-                            setCustomNoiseOpen(true);
-                          } else {
-                            startNoise(selectedNoiseType, noiseVolume);
-                          }
+                          startSelectedNoise(noiseVolume);
                         }
                       }}
                       className={`px-2 py-0.5 rounded-md border text-[9px] font-semibold transition-all cursor-pointer ${
@@ -950,12 +952,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                           setNoiseVolume(val);
                           audioEngine.setVolume(val);
                           if (!isAnyNoisePlaying && val > 0) {
-                            if (noiseSource === "external") {
-                              startExternalNoise();
-                              setCustomNoiseOpen(true);
-                            } else {
-                              startNoise(selectedNoiseType, val);
-                            }
+                            startSelectedNoise(val);
                           }
                         }}
                         className="flex-grow accent-[#4D7C5D] h-0.5 bg-slate-100 dark:bg-[#2A2D35] rounded-lg cursor-pointer"
@@ -980,12 +977,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                             isBreak: pomodoroIsBreak,
                           });
                           if (action === "start") {
-                            if (noiseSource === "external") {
-                              startExternalNoise();
-                              setCustomNoiseOpen(true);
-                            } else {
-                              startNoise(selectedNoiseType, noiseVolume);
-                            }
+                            startSelectedNoise(noiseVolume);
                           } else if (action === "stop") {
                             stopNoise("auto");
                           }
@@ -1199,14 +1191,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
           <CustomNoiseWindow
             onClose={() => setCustomNoiseOpen(false)}
             stopSignal={noiseStartSignal + externalStopSignal}
-            playSignal={externalPlaySignal}
+            playing={isPlayingExternalNoise}
             volume={noiseVolume}
             visible={customNoiseOpen}
             onStartExternal={(id) => {
               startExternalNoise(id, { echo: false });
             }}
-            onStopExternal={() => {
-              setIsPlayingExternalNoise(false);
+            onStopExternal={(reason) => {
+              if (reason === "manual") stopNoise("manual");
+              else setIsPlayingExternalNoise(false);
             }}
           />
         )}

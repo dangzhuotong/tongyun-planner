@@ -1,8 +1,17 @@
-import { describe, it, expect } from "vitest";
-import { getEffectiveApiKey, canUseAI, describeAIError } from "./aiEngine";
+import { describe, it, expect, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  canUseAI,
+  classifyCategory,
+  describeAIError,
+  extractTasksFromNote,
+  getEffectiveApiKey,
+} from "./aiEngine";
 import type { CustomizationConfig } from "../types";
 
-describe("aiEngine pure helpers", () => {
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
+describe("aiEngine", () => {
   const baseConfig: CustomizationConfig = {
     qColors: {
       "urgent-important": "",
@@ -13,6 +22,38 @@ describe("aiEngine pure helpers", () => {
     cardBackground: "white",
     pinType: "pin",
   };
+
+  const reply = (content: string) =>
+    vi.mocked(invoke).mockResolvedValueOnce(JSON.stringify({ choices: [{ message: { content } }] }));
+  const config = { ...baseConfig, aiProvider: "ollama" } as const;
+
+  it.each([
+    ["不重要不紧急", "not-urgent-not-important"],
+    ["不紧急且不重要", "not-urgent-not-important"],
+    ["重要但不紧急", "important-not-urgent"],
+    ["紧急不重要", "urgent-not-important"],
+    ["不重要，紧急", "urgent-not-important"],
+    ["重要且紧急", "urgent-important"],
+    ["`not-urgent-not-important`", "not-urgent-not-important"],
+    ["URGENT-NOT-IMPORTANT", "urgent-not-important"],
+  ])("classifies %s consistently for individual tasks and notes", async (input, category) => {
+    reply(input);
+    expect(await classifyCategory(config, "Task", "")).toBe(category);
+    reply(JSON.stringify([{ title: "Task", category: input }]));
+    expect((await extractTasksFromNote(config, "Task"))[0].category).toBe(category);
+  });
+
+  it("keeps the original response and parser snippets out of the error log", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      reply("private note, malformed JSON");
+      await expect(extractTasksFromNote(config, "Task")).rejects.toThrow("JSON_PARSE_FAILED");
+      expect(log).toHaveBeenCalledOnce();
+      expect(log.mock.calls[0].map(String).join(" ")).not.toContain("private note");
+    } finally {
+      log.mockRestore();
+    }
+  });
 
   describe("getEffectiveApiKey", () => {
     it("should return provider-specific key from providerApiKeys if present", () => {

@@ -8,33 +8,7 @@ import { isSyncApplying } from "../utils/sync/syncApplyGuard";
 import { storage } from "../utils/unifiedStorage";
 import { journalRepository } from "../data/repositories";
 import { migrateLegacyJournalAttachments } from "../utils/journalAttachmentStorage";
-
-interface PersonalState {
-  // 日记
-  journal: JournalEntry[];
-  journalReady: boolean;
-  handleUpsertJournal: (entry: JournalEntry) => void;
-  handleDeleteJournal: (id: string) => void;
-  journalAddTodo: boolean;
-  handleToggleJournalAddTodo: (value: boolean) => void;
-  // 日历导航
-  calendarYear: number;
-  setCalendarYear: React.Dispatch<React.SetStateAction<number>>;
-  calendarMonth: number;
-  setCalendarMonth: React.Dispatch<React.SetStateAction<number>>;
-  selectedCalendarDate: string;
-  setSelectedCalendarDate: (d: string) => void;
-  // 原始 setter（供 App 的跨窗口 restore / applySync 调用）
-  setJournal: React.Dispatch<React.SetStateAction<JournalEntry[]>>;
-}
-
-const PersonalContext = React.createContext<PersonalState | null>(null);
-
-export function usePersonal(): PersonalState {
-  const ctx = React.useContext(PersonalContext);
-  if (!ctx) throw new Error("usePersonal must be used within PersonalProvider");
-  return ctx;
-}
+import { PersonalContext, type PersonalState } from "./usePersonal";
 
 export function PersonalProvider({ children }: { children: React.ReactNode }) {
   const [journal, setJournal] = useState<JournalEntry[]>(() =>

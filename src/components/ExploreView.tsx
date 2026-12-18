@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   Compass,
@@ -83,7 +84,7 @@ async function fetchRSS(
     try {
       xmlText = await invoke<string>("fetch_rss", { url });
     } catch (e) {
-      console.warn("ExploreView tauri fetch_rss failed:", e);
+      logger.warn("ExploreView tauri fetch_rss failed:", e);
     }
   }
 

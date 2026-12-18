@@ -1,3 +1,4 @@
+import { logger } from "../logger";
 import type { SyncProvider, SyncData, SyncManifest, SyncCategory, SyncConflict } from "./types";
 import {
   ALL_SYNC_CATEGORIES,
@@ -133,7 +134,7 @@ async function writeLocalBackup(
         content,
       });
     } catch (e) {
-      console.warn("[sync] local_backup_write failed:", e);
+      logger.warn("[sync] local_backup_write failed:", e);
       return "";
     }
   }
@@ -156,7 +157,7 @@ async function fingerprintAfterUpload(
     const fp = remoteFingerprint(meta, localVersion);
     if (fp) return fp;
   } catch (e) {
-    console.warn("[sync] stat after upload failed:", e);
+    logger.warn("[sync] stat after upload failed:", e);
   }
   return remoteFingerprint(uploadRes, localVersion) || "v:" + localVersion;
 }
@@ -358,7 +359,7 @@ export class WebDAVProvider implements SyncProvider {
 
       let driftedPayload: unknown = null;
       if (isRemoteChanged(storedFp, currentFp, meta.exists)) {
-        console.warn(
+        logger.warn(
           `[sync] fingerprint changed on ${cat}: storedFp=${storedFp}, currentFp=${currentFp}`,
         );
         let remoteContent = "";
@@ -370,7 +371,7 @@ export class WebDAVProvider implements SyncProvider {
           remotePayload = JSON.parse(remoteContent);
           downloadedFp = remoteFingerprint(res, remoteVersion);
         } catch (e) {
-          console.error(`[sync] download remote content failed for conflict backup:`, e);
+          logger.error(`[sync] download remote content failed for conflict backup:`, e);
         }
 
         let localPayload: unknown =
@@ -425,7 +426,7 @@ export class WebDAVProvider implements SyncProvider {
       }
 
       if (currentFp === null && meta.exists) {
-        console.warn(`[sync] conflict detection is unavailable for ${cat} on this server`);
+        logger.warn(`[sync] conflict detection is unavailable for ${cat} on this server`);
       }
 
       // Existing logic (empty-overwrite guard etc.)
@@ -447,7 +448,7 @@ export class WebDAVProvider implements SyncProvider {
         dirtyOnly?.has(cat) ?? false,
       );
       if (guard.skip) {
-        console.warn(`[sync] skip empty overwrite for ${cat}`);
+        logger.warn(`[sync] skip empty overwrite for ${cat}`);
         if (remotePayload != null) {
           this.applyCategory(cat, remotePayload);
           if (cat === "config") {
@@ -534,7 +535,7 @@ export class WebDAVProvider implements SyncProvider {
       // 跳过用户主动变更的脏分类，避免远端覆盖本地已清空/已完成的正确状态。
       // 打开「同步密钥」后的强制拉取只导入密文，不拿旧的远端公开配置盖掉本机。
       if (dirtyOnly?.has(cat) && !forceConfig) {
-        console.log(`[sync] pull skip dirty category: ${cat}`);
+        logger.debug(`[sync] pull skip dirty category: ${cat}`);
         continue;
       }
 
@@ -544,7 +545,7 @@ export class WebDAVProvider implements SyncProvider {
       // 本地版本号 >= 远端 → 本地不旧于远端，不拉取（双重防线：dirty 标记丢失后版本号仍能保护）
       const localVer = getLocalCategoryVersion(cat);
       if (!shouldPullCategory(localVer, remoteVer, forceConfig)) {
-        console.log(
+        logger.debug(
           `[sync] pull skip newer category: ${cat} (local ${localVer} >= remote ${remoteVer})`,
         );
         const storedFp = getFingerprint(account, fileName);
@@ -556,7 +557,7 @@ export class WebDAVProvider implements SyncProvider {
               setFingerprint(account, fileName, fp);
             }
           } catch (e) {
-            console.warn(`[sync] baseline stat failed for ${cat}:`, e);
+            logger.warn(`[sync] baseline stat failed for ${cat}:`, e);
           }
         }
         continue;
