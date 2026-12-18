@@ -238,7 +238,13 @@ fn reserve_create(
     id: &str,
 ) -> Result<(PathBuf, Receipt), Box<Response>> {
     use StatusCode as S;
-    let failed = || Box::new(error(S::SERVICE_UNAVAILABLE, "receipt_unavailable", Some(id)));
+    let failed = || {
+        Box::new(error(
+            S::SERVICE_UNAVAILABLE,
+            "receipt_unavailable",
+            Some(id),
+        ))
+    };
     fs::create_dir_all(&bridge.receipts).map_err(|_| failed())?;
     let path = bridge
         .receipts

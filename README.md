@@ -84,7 +84,7 @@ AI 密钥默认不同步，导出快照不含密钥。主动开启密钥同步�
 
 技术栈：Tauri 2 · React 19 · TypeScript · Rust · SQLite。
 
-建议使用 Node.js 22.12+、Rust 稳定工具链及对应系统的原生构建依赖。
+建议使用 Node.js 22.12+。Rust 版本写在仓库根目录的 `rust-toolchain.toml` 里，rustup 进入仓库后会自动选用，并需要对应系统的原生构建依赖。
 
 ```bash
 git clone https://github.com/dangzhuotong/tongyun-planner.git

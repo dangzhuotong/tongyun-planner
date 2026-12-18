@@ -43,7 +43,10 @@ pub(crate) fn utc_stamp(secs: u64) -> String {
 }
 
 fn file_stamp(secs: u64) -> String {
-    utc_stamp(secs).replace(['-', ':'], "").replace('T', "-").replace('Z', "")
+    utc_stamp(secs)
+        .replace(['-', ':'], "")
+        .replace('T', "-")
+        .replace('Z', "")
 }
 
 pub(crate) fn sanitize_log_line(raw: &str) -> String {

@@ -1,6 +1,6 @@
 use lettre::{
-    transport::smtp::authentication::{Credentials, Mechanism},
     message::{header::ContentType, SinglePart},
+    transport::smtp::authentication::{Credentials, Mechanism},
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
 };
 use serde::Deserialize;

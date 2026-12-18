@@ -124,7 +124,8 @@ pub fn check_loopback_get(url: &str, prefixes: &[LoopbackPrefix]) -> Result<reqw
         if path_smuggles_separator(raw_path(&prefix.prefix)) {
             return Err("loopback_rejected".into());
         }
-        let rule = reqwest::Url::parse(&prefix.prefix).map_err(|_| "loopback_rejected".to_string())?;
+        let rule =
+            reqwest::Url::parse(&prefix.prefix).map_err(|_| "loopback_rejected".to_string())?;
         if rule.scheme() != "http"
             || rule.host_str() != Some(host)
             || rule.port() != parsed.port()
@@ -140,7 +141,9 @@ pub fn check_loopback_get(url: &str, prefixes: &[LoopbackPrefix]) -> Result<reqw
         {
             return Err("loopback_rejected".into());
         }
-        if prefix.exclude_segments.len() > 8 || prefix.exclude_segments.iter().any(|seg| !segment_ok(seg)) {
+        if prefix.exclude_segments.len() > 8
+            || prefix.exclude_segments.iter().any(|seg| !segment_ok(seg))
+        {
             return Err("loopback_rejected".into());
         }
         let blocked = parsed
@@ -165,7 +168,10 @@ pub fn read_secret_map(path: &std::path::Path) -> std::collections::HashMap<Stri
     serde_json::from_str(&text).unwrap_or_default()
 }
 
-pub fn write_secret_map(path: &std::path::Path, map: &std::collections::HashMap<String, String>) -> Result<(), String> {
+pub fn write_secret_map(
+    path: &std::path::Path,
+    map: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|_| "secret_store".to_string())?;
     }
@@ -178,7 +184,8 @@ pub fn write_secret_map(path: &std::path::Path, map: &std::collections::HashMap<
         options.mode(0o600);
     }
     let mut file = options.open(path).map_err(|_| "secret_store".to_string())?;
-    file.write_all(&data).map_err(|_| "secret_store".to_string())?;
+    file.write_all(&data)
+        .map_err(|_| "secret_store".to_string())?;
     drop(file);
     #[cfg(unix)]
     {
@@ -198,13 +205,21 @@ fn plugin_id_ok(id: &str) -> bool {
     let Some(first) = parts.next() else {
         return false;
     };
-    if first.is_empty() || !first.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) {
+    if first.is_empty()
+        || !first
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    {
         return false;
     }
     let mut count = 1;
     for part in parts {
         count += 1;
-        if part.is_empty() || !part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) {
+        if part.is_empty()
+            || !part
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        {
             return false;
         }
     }
@@ -212,7 +227,10 @@ fn plugin_id_ok(id: &str) -> bool {
 }
 
 fn sessions_file(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app.path().app_data_dir().map_err(|_| "secret_store".to_string())?;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "secret_store".to_string())?;
     Ok(secrets_path(dir))
 }
 
@@ -329,22 +347,31 @@ mod tests {
         assert!(check_loopback_get("https://example.com/api/v1", &prefixes).is_err());
         assert!(check_loopback_get("http://127.0.0.1:9/api/v1?token=abc", &prefixes).is_err());
         assert!(check_loopback_get("http://127.0.0.1:9/api/v1?apiKey=abc", &prefixes).is_err());
-        assert!(check_loopback_get("http://127.0.0.1:9/api/v1?access-token=abc", &prefixes).is_err());
+        assert!(
+            check_loopback_get("http://127.0.0.1:9/api/v1?access-token=abc", &prefixes).is_err()
+        );
         assert!(check_loopback_get(
             "http://127.0.0.1:9/api/v1/projects/foo%2f..%2fadmin",
             &prefixes
         )
         .is_err());
-        assert!(check_loopback_get("http://127.0.0.1:9/api/v1/projects/abc\\article", &prefixes).is_err());
+        assert!(
+            check_loopback_get("http://127.0.0.1:9/api/v1/projects/abc\\article", &prefixes)
+                .is_err()
+        );
         assert!(check_loopback_get("http://user:pw@127.0.0.1:9/api/v1", &prefixes).is_err());
         assert!(check_loopback_get("http://127.0.0.1/api/v1", &prefixes).is_err());
         assert!(check_loopback_get("http://127.0.0.1:9/other", &prefixes).is_err());
-        assert!(check_loopback_get("http://127.0.0.1:9/", &[prefix("http://127.0.0.1:9/", &[])]).is_err());
+        assert!(
+            check_loopback_get("http://127.0.0.1:9/", &[prefix("http://127.0.0.1:9/", &[])])
+                .is_err()
+        );
     }
 
     #[test]
     fn secret_file_is_owner_readable_only() {
-        let dir = std::env::temp_dir().join(format!("tongyun-plugin-secret-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tongyun-plugin-secret-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("plugin-sessions.json");
@@ -357,7 +384,10 @@ mod tests {
             created.open(&path).unwrap();
         }
         let mut map = HashMap::new();
-        map.insert("org.example.reader".to_string(), "fixture-secret".to_string());
+        map.insert(
+            "org.example.reader".to_string(),
+            "fixture-secret".to_string(),
+        );
         write_secret_map(&path, &map).unwrap();
         #[cfg(unix)]
         {
@@ -366,7 +396,9 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
         assert_eq!(
-            read_secret_map(&path).get("org.example.reader").map(String::as_str),
+            read_secret_map(&path)
+                .get("org.example.reader")
+                .map(String::as_str),
             Some("fixture-secret")
         );
         let _ = fs::remove_dir_all(&dir);
@@ -375,9 +407,18 @@ mod tests {
     #[test]
     fn allows_declared_loopback_prefix_and_blocks_excluded_segment() {
         let prefixes = vec![prefix("http://127.0.0.1:9/api/v1/projects", &["article"])];
-        assert!(check_loopback_get("http://127.0.0.1:9/api/v1/projects?limit=20", &prefixes).is_ok());
-        assert!(check_loopback_get("http://127.0.0.1:9/api/v1/projects/abc/submissions", &prefixes).is_ok());
+        assert!(
+            check_loopback_get("http://127.0.0.1:9/api/v1/projects?limit=20", &prefixes).is_ok()
+        );
+        assert!(check_loopback_get(
+            "http://127.0.0.1:9/api/v1/projects/abc/submissions",
+            &prefixes
+        )
+        .is_ok());
         assert!(check_loopback_get("http://127.0.0.1:9/api/v1/projects-extra", &prefixes).is_err());
-        assert!(check_loopback_get("http://127.0.0.1:9/api/v1/projects/abc/article", &prefixes).is_err());
+        assert!(
+            check_loopback_get("http://127.0.0.1:9/api/v1/projects/abc/article", &prefixes)
+                .is_err()
+        );
     }
 }

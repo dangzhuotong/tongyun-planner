@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check:rust": "cd src-tauri && cargo check",
+    "check:rustfmt": "cargo fmt --check --manifest-path src-tauri/Cargo.toml",
     "check": "npm run typecheck && npm run test && npm run check:rust",
     "lint": "eslint src",
     "format": "prettier --write src",
