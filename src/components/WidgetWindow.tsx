@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { applyWindowTitle } from "../utils/windowTitle";
 import {
   BookOpen,
   Unlock,
@@ -15,11 +16,11 @@ import {
   Trash2,
   Coffee,
   Calendar,
-  Info,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import type {
   Task,
-  SubTask,
   PomodoroLog,
   StickyNote as StickyNoteType,
   CustomizationConfig,
@@ -32,12 +33,25 @@ import { PRIORITY_OPTIONS, PLANNER_COLORS } from "../constants";
 import { NOTE_COLORS } from "./noteThemes";
 import { StickyPin } from "./StickyPin";
 import { useTranslation } from "../i18n/LanguageContext";
-import { createId } from "../utils/id";
+import type { useTasks } from "../hooks/useTasks";
+import { widgetDaySummary } from "../utils/widgetDaySummary";
 import { getLocalDateString } from "../utils/date";
 import { shouldStartDrag } from "../utils/dragTarget";
 import { audioEngine } from "../utils/audioEngine";
+import {
+  buildWidgetCardDeck,
+  cursorAfterVisibleCardLeaves,
+  stepWidgetCard,
+  widgetCardAt,
+  widgetCardIndex,
+  widgetListFocusAction,
+} from "../utils/widgetFocusPick";
 
-interface WidgetWindowProps {
+interface WidgetWindowProps extends Pick<
+  ReturnType<typeof useTasks>,
+  "handleAddTask" | "handleSaveNotes" | "handleUpdateTags"
+> {
+  handleEditTask: (id: string, updates: Partial<Task>) => void;
   tasks: Task[];
   completedTasks: Task[];
   stickyNotes: StickyNoteType[];
@@ -47,6 +61,8 @@ interface WidgetWindowProps {
   pomodoroLogs: PomodoroLog[];
   handleComplete: (id: string) => void;
   handleSnooze: (id: string) => void;
+  handleToggleSubtask: (taskId: string, subtaskId: string) => void;
+  handleAddSubtask: (taskId: string, title: string) => void;
   handleToggleFavorite: (id: string) => void;
 
   // 便签控制
@@ -77,19 +93,6 @@ interface WidgetWindowProps {
     tTitle?: string | null,
   ) => void;
 
-  // 状态同步
-  setTasks: React.Dispatch<React.SetStateAction<Task[]>>;
-  saveTasks: (tasks: Task[]) => Promise<void>;
-  syncState: (
-    taskId: string,
-    action: string,
-    title?: string,
-    description?: string,
-    category?: string,
-    notes?: string,
-    dueDate?: string,
-    dueTime?: string,
-  ) => Promise<void>;
   customizationConfig?: CustomizationConfig;
   pomodoroTaskId: string | null;
   pomodoroTaskTitle: string | null;
@@ -111,6 +114,8 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   handleToggleWidgetLock,
   handleComplete,
   handleSnooze,
+  handleToggleSubtask,
+  handleAddSubtask,
   handleAddNote,
   handleDeleteNote,
   handleEditNoteText,
@@ -126,9 +131,10 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   breakDuration,
   setBreakDuration,
   syncPomodoro,
-  setTasks,
-  saveTasks,
-  syncState,
+  handleAddTask,
+  handleEditTask,
+  handleSaveNotes,
+  handleUpdateTags,
   customizationConfig,
   pomodoroTaskId,
   setPomodoroTaskId,
@@ -144,6 +150,7 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   const s = t.sidebar;
   const fn = t.floatingNote;
   const tc = t.taskCard;
+  const lv = t.listView;
   const cm = t.common;
 
   // Sync dark mode to widget window (separate webview)
@@ -175,8 +182,14 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   }, [customizationConfig?.darkMode]);
 
   const [widgetView, setWidgetView] = useState<"card" | "list" | "add" | "timer" | "notes">("card");
+  // 翻页只记在这次界面里。空指针表示沿用牌堆第一张，不写进任务库。
+  const [cardCursorId, setCardCursorId] = useState<string | null>(null);
   const [selectedWidgetNoteId, setSelectedWidgetNoteId] = useState<string | null>(null);
-  const [detailTask, setDetailTask] = useState<Task | null>(null);
+  const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
+  const detailTask = detailTaskId
+    ? (tasks.find((t) => t.id === detailTaskId) ??
+      completedTasks.find((t) => t.id === detailTaskId))
+    : undefined;
   const [undoToast, setUndoToast] = useState<{ taskId: string; title: string } | null>(null);
   const savedSplit = localStorage.getItem("tongyun_widget_split") === "true";
   const [splitView, setSplitView] = useState(savedSplit);
@@ -209,112 +222,48 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   const [newDesc, setNewDesc] = useState("");
   const [newNotes, setNewNotes] = useState("");
   const [newCategory, setNewCategory] = useState<Task["category"]>("important-not-urgent");
-  const [newWidgetDueDate, setNewWidgetDueDate] = useState<string>(getLocalDateString());
+  const [currentDateStr, setCurrentDateStr] = useState<string>(() => getLocalDateString());
+  // 未修改的默认日期随本地日期变化，手动选定或清空的日期保留到本次提交。
+  const [pickedDueDate, setPickedDueDate] = useState<string | null>(null);
+  const newWidgetDueDate = pickedDueDate ?? currentDateStr;
   const [newWidgetDueTime, setNewWidgetDueTime] = useState("");
 
   const handleWidgetAddTask = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim()) return;
 
-    const newTask: Task = {
-      id: createId("task"),
+    void handleAddTask({
       title: newTitle,
       description: newDesc || undefined,
       notes: newNotes || undefined,
       category: newCategory,
       dueDate: newWidgetDueDate || undefined,
       dueTime: newWidgetDueTime || undefined,
-    };
-
-    setTasks((prev) => {
-      const updated = [newTask, ...prev];
-      saveTasks(updated);
-      return updated;
     });
-
-    syncState(
-      newTask.id,
-      "add",
-      newTask.title,
-      newTask.description || "",
-      newTask.category,
-      newTask.notes || "",
-      newTask.dueDate,
-      newTask.dueTime,
-    );
     setNewTitle("");
     setNewDesc("");
     setNewNotes("");
+    setPickedDueDate(null);
     setNewWidgetDueTime("");
     setWidgetView("card");
-  };
-
-  const handleToggleSubtaskWidget = (taskId: string, subtaskId: string) => {
-    setTasks((prev) => {
-      const task = prev.find((t) => t.id === taskId);
-      if (!task) return prev;
-      const subtasks = (task.subtasks || []).map((s) =>
-        s.id === subtaskId ? { ...s, completed: !s.completed } : s,
-      );
-      const nextTask = { ...task, subtasks };
-      const updated = prev.map((t) => (t.id === taskId ? nextTask : t));
-      saveTasks(updated);
-      syncState(
-        taskId,
-        "update",
-        nextTask.title,
-        nextTask.description,
-        nextTask.category,
-        nextTask.notes,
-        nextTask.dueDate,
-        nextTask.dueTime,
-      );
-      return updated;
-    });
-  };
-
-  const handleAddSubtaskWidget = (taskId: string, title: string) => {
-    setTasks((prev) => {
-      const task = prev.find((t) => t.id === taskId);
-      if (!task) return prev;
-      const newSub: SubTask = { id: createId("subtask"), title, completed: false };
-      const nextTask = { ...task, subtasks: [...(task.subtasks || []), newSub] };
-      const updated = prev.map((t) => (t.id === taskId ? nextTask : t));
-      saveTasks(updated);
-      syncState(
-        taskId,
-        "update",
-        nextTask.title,
-        nextTask.description,
-        nextTask.category,
-        nextTask.notes,
-        nextTask.dueDate,
-        nextTask.dueTime,
-      );
-      return updated;
-    });
-  };
-
-  const handleSaveNotesWidget = (id: string, notes: string) => {
-    setTasks((prev) => {
-      const updated = prev.map((t) => (t.id === id ? { ...t, notes } : t));
-      saveTasks(updated);
-      syncState(id, "update", undefined, undefined, undefined, notes);
-      return updated;
-    });
-  };
-
-  const handleUpdateTagsWidget = (id: string, tags: string[]) => {
-    setTasks((prev) => {
-      const updated = prev.map((t) => (t.id === id ? { ...t, tags } : t));
-      saveTasks(updated);
-      return updated;
-    });
   };
 
   const handleStartFocusFromCard = (taskId: string, taskTitle: string) => {
     handleStartFocus(taskId, taskTitle);
     setWidgetView("timer");
+  };
+
+  const handleListFocus = (task: Task) => {
+    const action = widgetListFocusAction(task, {
+      pomodoroTaskId,
+      pomodoroIsActive,
+      pomodoroIsBreak,
+    });
+    if (action.type === "open-timer") {
+      setWidgetView("timer");
+      return;
+    }
+    handleStartFocusFromCard(action.taskId, action.taskTitle);
   };
 
   const handleCompleteWithUndo = (taskId: string) => {
@@ -338,14 +287,26 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   }, [undoToast]);
 
   useEffect(() => {
-    getCurrentWebviewWindow().setTitle(t.app.title);
+    void applyWindowTitle(t.app.title, (title) => getCurrentWebviewWindow().setTitle(title));
   }, [t.app.title]);
 
   const urgentTasks = useMemo(
     () => tasks.filter((t) => t.category === "urgent-important"),
     [tasks],
   );
-  const displayTask = urgentTasks[0] || tasks[0];
+  const cardDeck = useMemo(() => buildWidgetCardDeck(tasks), [tasks]);
+  const resolvedCursorId =
+    cardCursorId && cardDeck.some((task) => task.id === cardCursorId) ? cardCursorId : null;
+  const displayTask = widgetCardAt(cardDeck, resolvedCursorId);
+  const cardIndex = widgetCardIndex(cardDeck, resolvedCursorId);
+
+  const showAdjacentCard = (direction: "prev" | "next") => {
+    setCardCursorId(stepWidgetCard(cardDeck, displayTask?.id, direction));
+  };
+
+  const leaveVisibleCard = (id: string) => {
+    setCardCursorId(cursorAfterVisibleCardLeaves(resolvedCursorId, id, cardDeck));
+  };
   const focusTask = useMemo(
     () =>
       pomodoroTaskId
@@ -356,7 +317,6 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
   );
 
   // 专注统计
-  const [currentDateStr, setCurrentDateStr] = useState<string>(() => getLocalDateString());
   useEffect(() => {
     const checkDate = () => {
       const nowStr = getLocalDateString();
@@ -370,28 +330,10 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
     };
   }, []);
 
-  const todayLogs = useMemo(() => {
-    return pomodoroLogs.filter((log) => {
-      const logDate = getLocalDateString(new Date(log.timestamp));
-      return logDate === currentDateStr && !log.taskId?.startsWith("break");
-    });
-  }, [pomodoroLogs, currentDateStr]);
-  const todayPomodoros = todayLogs.length;
-  const todayFocusMinutes = todayLogs.reduce((acc, log) => acc + log.duration, 0);
-
-  // 到期任务提醒
-  const dueTasks = useMemo(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return tasks.filter((t) => {
-      if (!t.dueDate) return false;
-      const parts = t.dueDate.split("-");
-      if (parts.length !== 3) return false;
-      const due = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
-      due.setHours(0, 0, 0, 0);
-      return due.getTime() <= today.getTime();
-    });
-  }, [tasks]);
+  const { todayPomodoros, todayFocusMinutes, dueTasks } = useMemo(
+    () => widgetDaySummary(tasks, pomodoroLogs, currentDateStr),
+    [tasks, pomodoroLogs, currentDateStr],
+  );
   const dueCount = dueTasks.length;
 
   // 到期任务系统提醒（仅首次挂载时发送；放在 dueCount/dueTasks 声明之后以避免 TDZ）
@@ -563,7 +505,7 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                 <input
                   type="date"
                   value={newWidgetDueDate}
-                  onChange={(e) => setNewWidgetDueDate(e.target.value)}
+                  onChange={(e) => setPickedDueDate(e.target.value)}
                   className="w-full bg-[#FAF8F5] border border-[#EFEBE4] px-2.5 py-1.5 rounded-lg text-xs text-slate-800 focus:outline-none focus:border-[#4D7C5D] font-medium cursor-pointer"
                 />
                 <input
@@ -611,7 +553,11 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                   <div
                     key={task.id}
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-[#FAF8F5]/65 border border-[#EFEBE4]/60 hover:bg-[#FAF8F5] hover:shadow-sm transition-all group"
+                    className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border transition-all group ${
+                      pomodoroTaskId === task.id && pomodoroIsActive && !pomodoroIsBreak
+                        ? "bg-[#F0F5F1] border-[#DEEAE2]"
+                        : "bg-[#FAF8F5]/65 border-[#EFEBE4]/60 hover:bg-[#FAF8F5] hover:shadow-sm"
+                    }`}
                   >
                     <button
                       onClick={() => handleCompleteWithUndo(task.id)}
@@ -657,8 +603,27 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                             : task.category === "urgent-not-important"
                               ? "bg-[#B2C8DF]"
                               : "bg-[#F5EBEB]";
+                      const focusingThis =
+                        pomodoroTaskId === task.id && pomodoroIsActive && !pomodoroIsBreak;
                       return (
-                        <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${dotClass}`} />
+                        <>
+                          <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${dotClass}`} />
+                          <button
+                            type="button"
+                            onClick={() => handleListFocus(task)}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            className={`flex-shrink-0 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border text-[8px] font-extrabold cursor-pointer transition-colors ${
+                              focusingThis
+                                ? "bg-[#F0F5F1] border-[#C4D7B2] text-[#4D7C5D]"
+                                : "bg-white border-[#EFEBE4] text-slate-500 hover:bg-[#F0F5F1] hover:text-[#4D7C5D]"
+                            }`}
+                            title={focusingThis ? s.focusing : lv.startFocus}
+                            aria-label={focusingThis ? s.focusing : lv.startFocus}
+                          >
+                            <Clock className="w-2.5 h-2.5" />
+                            <span>{focusingThis ? s.focusing : tc.focus}</span>
+                          </button>
+                        </>
                       );
                     })()}
                   </div>
@@ -692,120 +657,108 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
             )}
           </div>
         ) : widgetView === "timer" ? (
-          /* 挂件内番茄钟视图 */
+          /* 挂件内番茄钟视图：固定尺寸里一屏看完，不加整页滚动 */
           <div
             data-task-id={pomodoroTaskId || ""}
             onPointerDown={(e) => e.stopPropagation()}
-            className="w-full h-full flex flex-col items-center justify-center py-4 text-slate-700"
+            className="w-full h-full min-h-0 overflow-hidden flex flex-col items-center justify-center py-1 text-slate-700"
           >
-            <div className="flex flex-col items-center gap-3">
-              <div className="text-[10px] font-extrabold text-[#A34E36] tracking-wider uppercase bg-[#FCF2F0]/80 border border-[#F5DFDB] px-3 py-1 rounded-full shadow-sm">
-                {pomodoroIsBreak ? s.breakMode : s.focusMode}
-              </div>
-
-              {/* 当前专注任务卡片 */}
+            <div className="w-full flex flex-col items-center gap-2 min-h-0">
+              {/* 当前专注任务卡片：收瘦，标题最多两行 */}
               {focusTask && (
-                <div className="w-full max-w-[180px] bg-white/70 border border-[#EFEBE4] rounded-xl px-3 py-2 shadow-sm flex items-center gap-2">
+                <div className="w-full max-w-[220px] bg-white/55 border border-[#EFEBE4]/80 rounded-lg px-2 py-1 flex items-start gap-1.5">
                   <div className="min-w-0 flex-1">
-                    <p className="text-[10px] font-bold text-[#2D323A] truncate leading-tight">
+                    <p className="text-[10px] font-medium text-[#2D323A] leading-tight line-clamp-2 break-words">
                       {focusTask.title}
                     </p>
                     {focusTask.description && (
-                      <p className="text-[8px] text-slate-500 truncate mt-0.5 font-medium">
+                      <p className="text-[8px] text-slate-400 truncate leading-tight font-medium">
                         {focusTask.description}
                       </p>
                     )}
                   </div>
                   <button
-                    onClick={() => setDetailTask(focusTask)}
-                    className="flex-shrink-0 px-1.5 py-0.5 rounded border border-[#EFEBE4] bg-white hover:bg-[#EEEAF5] hover:text-[#7C5D9E] text-slate-500 font-extrabold text-[8px] cursor-pointer transition-colors"
+                    onClick={() => setDetailTaskId(focusTask.id)}
+                    className="flex-shrink-0 mt-px text-[8px] leading-none text-slate-400 hover:text-[#7C5D9E] cursor-pointer transition-colors"
                     title={tc.detail}
                   >
-                    <Info className="w-2.5 h-2.5 inline mr-0.5" />
                     {tc.detail}
                   </button>
                 </div>
               )}
 
-              {/* 倒计时圆圈 card */}
-              <div className="w-32 h-32 rounded-full border-4 border-[#FAF8F5] flex flex-col items-center justify-center relative shadow-sm bg-white/60">
-                {/* 进度环 background */}
-                <svg className="absolute inset-0 w-full h-full -rotate-90">
-                  <circle
-                    cx="64"
-                    cy="64"
-                    r="58"
-                    className="stroke-[#EFEBE4]"
-                    strokeWidth="4"
-                    fill="transparent"
-                  />
-                  <circle
-                    cx="64"
-                    cy="64"
-                    r="58"
-                    className={`transition-all duration-1000 ease-linear ${
-                      pomodoroIsBreak ? "stroke-[#C4D7B2]" : "stroke-[#E8A0BF]"
-                    }`}
-                    strokeWidth="4"
-                    fill="transparent"
-                    strokeDasharray={(2 * Math.PI * 58).toString()}
-                    strokeDashoffset={(
-                      2 *
-                      Math.PI *
-                      58 *
-                      (1 -
-                        pomodoroTimeLeft /
-                          (pomodoroIsBreak ? breakDuration * 60 : focusDuration * 60))
-                    ).toString()}
-                  />
-                </svg>
-
-                {/* 时间及调节控件 */}
-                <div className="flex items-center gap-1.5 z-10">
-                  {!pomodoroIsActive && (
-                    <button
-                      onClick={() => {
-                        const currentMins = Math.floor(pomodoroTimeLeft / 60);
-                        if (currentMins > 1) {
-                          const newTime = (currentMins - 1) * 60;
-                          setPomodoroTimeLeft(newTime);
-                          if (pomodoroIsBreak) {
-                            setBreakDuration(currentMins - 1);
-                            localStorage.setItem(
-                              "pomodoro_break_duration",
-                              String(currentMins - 1),
-                            );
-                            syncPomodoro(
-                              false,
-                              newTime,
-                              true,
-                              focusDuration,
-                              currentMins - 1,
-                              pomodoroSessionCount,
-                            );
-                          } else {
-                            setFocusDuration(currentMins - 1);
-                            localStorage.setItem(
-                              "pomodoro_focus_duration",
-                              String(currentMins - 1),
-                            );
-                            syncPomodoro(
-                              false,
-                              newTime,
-                              false,
-                              currentMins - 1,
-                              breakDuration,
-                              pomodoroSessionCount,
-                            );
-                          }
+              {/* 倒计时圆圈：128px，番茄数在圈内，加减按钮放圈外 */}
+              <div className="flex items-center gap-2">
+                {!pomodoroIsActive && (
+                  <button
+                    onClick={() => {
+                      const currentMins = Math.floor(pomodoroTimeLeft / 60);
+                      if (currentMins > 1) {
+                        const newTime = (currentMins - 1) * 60;
+                        setPomodoroTimeLeft(newTime);
+                        if (pomodoroIsBreak) {
+                          setBreakDuration(currentMins - 1);
+                          localStorage.setItem("pomodoro_break_duration", String(currentMins - 1));
+                          syncPomodoro(
+                            false,
+                            newTime,
+                            true,
+                            focusDuration,
+                            currentMins - 1,
+                            pomodoroSessionCount,
+                          );
+                        } else {
+                          setFocusDuration(currentMins - 1);
+                          localStorage.setItem("pomodoro_focus_duration", String(currentMins - 1));
+                          syncPomodoro(
+                            false,
+                            newTime,
+                            false,
+                            currentMins - 1,
+                            breakDuration,
+                            pomodoroSessionCount,
+                          );
                         }
-                      }}
-                      className="w-4 h-4 rounded-full bg-[#FAF8F5] hover:bg-slate-200 border border-[#EFEBE4] flex items-center justify-center text-slate-500 font-extrabold text-[10px] cursor-pointer transition-colors shadow-sm"
-                      title={s.decreaseMin}
-                    >
-                      -
-                    </button>
-                  )}
+                      }
+                    }}
+                    className="w-4 h-4 rounded-full bg-[#FAF8F5] hover:bg-slate-200 border border-[#EFEBE4] flex items-center justify-center text-slate-500 font-extrabold text-[10px] cursor-pointer transition-colors shadow-sm"
+                    title={s.decreaseMin}
+                  >
+                    -
+                  </button>
+                )}
+
+                <div className="w-32 h-32 rounded-full border-4 border-[#FAF8F5] flex flex-col items-center justify-center relative shadow-sm bg-white/60">
+                  <svg className="absolute inset-0 w-full h-full -rotate-90">
+                    <circle
+                      cx="64"
+                      cy="64"
+                      r="58"
+                      className="stroke-[#EFEBE4]"
+                      strokeWidth="4"
+                      fill="transparent"
+                    />
+                    <circle
+                      cx="64"
+                      cy="64"
+                      r="58"
+                      className={`transition-all duration-1000 ease-linear ${
+                        pomodoroIsBreak ? "stroke-[#C4D7B2]" : "stroke-[#E8A0BF]"
+                      }`}
+                      strokeWidth="4"
+                      fill="transparent"
+                      strokeDasharray={(2 * Math.PI * 58).toString()}
+                      strokeDashoffset={(
+                        2 *
+                        Math.PI *
+                        58 *
+                        (1 -
+                          pomodoroTimeLeft /
+                            (pomodoroIsBreak ? breakDuration * 60 : focusDuration * 60))
+                      ).toString()}
+                    />
+                  </svg>
+
                   {widgetEditingMinutes !== null ? (
                     <input
                       type="number"
@@ -820,7 +773,7 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                         if (e.key === "Escape") setWidgetEditingMinutes(null);
                       }}
                       autoFocus
-                      className="w-18 text-2xl font-bold font-mono text-[#2D323A] bg-transparent border-b-2 border-[#4D7C5D] outline-none text-center"
+                      className="w-20 text-2xl font-medium font-mono text-[#2D323A] bg-transparent border-b-2 border-[#4D7C5D] outline-none text-center z-10"
                     />
                   ) : (
                     <span
@@ -828,7 +781,7 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                         !pomodoroIsActive &&
                         setWidgetEditingMinutes(String(Math.floor(pomodoroTimeLeft / 60)))
                       }
-                      className={`text-2xl font-bold font-mono text-[#2D323A] ${!pomodoroIsActive ? "cursor-pointer hover:text-[#4D7C5D] transition-colors" : ""}`}
+                      className={`text-2xl font-medium font-mono leading-none text-[#2D323A] z-10 ${!pomodoroIsActive ? "cursor-pointer hover:text-[#4D7C5D] transition-colors" : ""}`}
                     >
                       {Math.floor(pomodoroTimeLeft / 60)
                         .toString()
@@ -836,58 +789,53 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                       :{(pomodoroTimeLeft % 60).toString().padStart(2, "0")}
                     </span>
                   )}
-                  {!pomodoroIsActive && (
-                    <button
-                      onClick={() => {
-                        const currentMins = Math.floor(pomodoroTimeLeft / 60);
-                        if (currentMins < 120) {
-                          const newTime = (currentMins + 1) * 60;
-                          setPomodoroTimeLeft(newTime);
-                          if (pomodoroIsBreak) {
-                            setBreakDuration(currentMins + 1);
-                            localStorage.setItem(
-                              "pomodoro_break_duration",
-                              String(currentMins + 1),
-                            );
-                            syncPomodoro(
-                              false,
-                              newTime,
-                              true,
-                              focusDuration,
-                              currentMins + 1,
-                              pomodoroSessionCount,
-                            );
-                          } else {
-                            setFocusDuration(currentMins + 1);
-                            localStorage.setItem(
-                              "pomodoro_focus_duration",
-                              String(currentMins + 1),
-                            );
-                            syncPomodoro(
-                              false,
-                              newTime,
-                              false,
-                              currentMins + 1,
-                              breakDuration,
-                              pomodoroSessionCount,
-                            );
-                          }
-                        }
-                      }}
-                      className="w-4 h-4 rounded-full bg-[#FAF8F5] hover:bg-slate-200 border border-[#EFEBE4] flex items-center justify-center text-slate-500 font-extrabold text-[10px] cursor-pointer transition-colors shadow-sm"
-                      title={s.increaseMin}
-                    >
-                      +
-                    </button>
-                  )}
+                  <span className="text-[8px] text-slate-400 font-medium mt-1 z-10">
+                    {w.pomodoroSession.replace("{count}", String(pomodoroSessionCount))}
+                  </span>
                 </div>
-                <span className="text-[8px] text-slate-400 font-extrabold uppercase mt-1 z-10">
-                  {w.pomodoroSession.replace("{count}", String(pomodoroSessionCount))}
-                </span>
+
+                {!pomodoroIsActive && (
+                  <button
+                    onClick={() => {
+                      const currentMins = Math.floor(pomodoroTimeLeft / 60);
+                      if (currentMins < 120) {
+                        const newTime = (currentMins + 1) * 60;
+                        setPomodoroTimeLeft(newTime);
+                        if (pomodoroIsBreak) {
+                          setBreakDuration(currentMins + 1);
+                          localStorage.setItem("pomodoro_break_duration", String(currentMins + 1));
+                          syncPomodoro(
+                            false,
+                            newTime,
+                            true,
+                            focusDuration,
+                            currentMins + 1,
+                            pomodoroSessionCount,
+                          );
+                        } else {
+                          setFocusDuration(currentMins + 1);
+                          localStorage.setItem("pomodoro_focus_duration", String(currentMins + 1));
+                          syncPomodoro(
+                            false,
+                            newTime,
+                            false,
+                            currentMins + 1,
+                            breakDuration,
+                            pomodoroSessionCount,
+                          );
+                        }
+                      }
+                    }}
+                    className="w-4 h-4 rounded-full bg-[#FAF8F5] hover:bg-slate-200 border border-[#EFEBE4] flex items-center justify-center text-slate-500 font-extrabold text-[10px] cursor-pointer transition-colors shadow-sm"
+                    title={s.increaseMin}
+                  >
+                    +
+                  </button>
+                )}
               </div>
 
               {/* 按钮控制组 */}
-              <div className="flex items-center gap-3 mt-1">
+              <div className="flex items-center gap-3">
                 <button
                   onClick={() => {
                     void audioEngine.ensureAudioContext();
@@ -946,16 +894,11 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
               </div>
-
-              {/* 今日专注统计 */}
-              <div className="flex items-center gap-3 text-[8px] text-slate-500 font-extrabold mt-1">
-                <span className="bg-[#F0F5F1]/80 border border-[#DEEAE2] px-2 py-0.5 rounded-full">
-                  {w.todayPomos.replace("{count}", String(todayPomodoros))}
-                </span>
-                <span className="bg-[#FAF5ED]/80 border border-[#EFE5D3] px-2 py-0.5 rounded-full">
-                  {w.todayMinutes.replace("{min}", String(todayFocusMinutes))}
-                </span>
-              </div>
+              <p className="text-[8px] leading-none text-slate-400 font-medium">
+                {w.todayPomos.replace("{count}", String(todayPomodoros))}
+                {" · "}
+                {w.todayMinutes.replace("{min}", String(todayFocusMinutes))}
+              </p>
             </div>
           </div>
         ) : widgetView === "notes" ? (
@@ -1069,24 +1012,64 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
             )}
           </div>
         ) : displayTask ? (
-          /* 挂件内卡片展示 */
+          /* 挂件内卡片展示。上一张 / 下一张只改浏览指针，左滑仍走 onSnooze。 */
           <div
             data-no-drag
             onMouseDown={(e) => e.stopPropagation()}
-            className="flex-grow flex items-center justify-center w-full"
+            className="flex-grow flex flex-col items-center justify-center w-full min-h-0"
           >
-            <SwipeCard
-              key={displayTask.id}
-              task={displayTask}
-              onComplete={handleCompleteWithUndo}
-              onSnooze={handleSnooze}
-              progressPercentage={progressPercentage}
-              qColors={customizationConfig?.qColors}
-              cardBackground={customizationConfig?.cardBackground}
-              onStartFocus={handleStartFocusFromCard}
-              onToggleFavorite={handleToggleFavorite}
-              onTaskClick={setDetailTask}
-            />
+            {cardDeck.length > 1 && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="w-full flex items-center justify-between gap-1 px-0.5 pb-1 shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => showAdjacentCard("prev")}
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[#EFEBE4] bg-white text-[8px] font-extrabold text-slate-500 hover:bg-[#FAF8F5] hover:text-[#2D323A] cursor-pointer"
+                  title={w.prevCardTitle}
+                  aria-label={w.prevCardTitle}
+                >
+                  <ChevronLeft className="w-3 h-3" />
+                  <span>{w.prevCard}</span>
+                </button>
+                <span className="text-[8px] font-bold text-slate-400 tabular-nums">
+                  {w.cardPosition
+                    .replace("{current}", String(cardIndex + 1))
+                    .replace("{total}", String(cardDeck.length))}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => showAdjacentCard("next")}
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[#EFEBE4] bg-white text-[8px] font-extrabold text-slate-500 hover:bg-[#FAF8F5] hover:text-[#2D323A] cursor-pointer"
+                  title={w.nextCardTitle}
+                  aria-label={w.nextCardTitle}
+                >
+                  <span>{w.nextCard}</span>
+                  <ChevronRight className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+            <div className="flex items-center justify-center w-full min-h-0">
+              <SwipeCard
+                key={displayTask.id}
+                task={displayTask}
+                onComplete={(id) => {
+                  leaveVisibleCard(id);
+                  handleCompleteWithUndo(id);
+                }}
+                onSnooze={(id) => {
+                  leaveVisibleCard(id);
+                  handleSnooze(id);
+                }}
+                progressPercentage={progressPercentage}
+                qColors={customizationConfig?.qColors}
+                cardBackground={customizationConfig?.cardBackground}
+                onStartFocus={handleStartFocusFromCard}
+                onToggleFavorite={handleToggleFavorite}
+                onTaskClick={(task) => setDetailTaskId(task.id)}
+              />
+            </div>
           </div>
         ) : (
           /* 任务空状态 */
@@ -1147,7 +1130,7 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
       )}
 
       {/* 底部 Tab 导航 */}
-      <div className="w-full pt-2 border-t border-slate-200 flex items-center justify-between pointer-events-auto">
+      <div className="w-full pt-2 border-t border-slate-200 flex items-center justify-between pointer-events-auto shrink-0">
         <div
           data-tauri-drag-region
           className="text-[8px] text-slate-500 font-extrabold uppercase tracking-wider cursor-move py-1 pr-3"
@@ -1228,19 +1211,15 @@ export const WidgetWindow: React.FC<WidgetWindowProps> = ({
       </div>
       {detailTask && (
         <TaskDetailModal
+          key={detailTask.id}
           task={detailTask}
-          onClose={() => setDetailTask(null)}
-          onToggleSubtask={handleToggleSubtaskWidget}
-          onAddSubtask={handleAddSubtaskWidget}
-          onSaveNotes={handleSaveNotesWidget}
-          onUpdateTags={handleUpdateTagsWidget}
-          onEditTask={(id, updates) => {
-            setTasks((prev: Task[]) => {
-              const updated = prev.map((t) => (t.id === id ? { ...t, ...updates } : t));
-              saveTasks(updated);
-              return updated;
-            });
-          }}
+          pomodoroLogs={pomodoroLogs}
+          onClose={() => setDetailTaskId(null)}
+          onToggleSubtask={handleToggleSubtask}
+          onAddSubtask={handleAddSubtask}
+          onSaveNotes={handleSaveNotes}
+          onUpdateTags={handleUpdateTags}
+          onEditTask={handleEditTask}
         />
       )}
 

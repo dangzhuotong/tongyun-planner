@@ -1,6 +1,9 @@
+import { logger } from "./utils/logger";
 import React, { useEffect, useState, useRef, useCallback, useMemo } from "react";
+import { flushDiagnosticLog } from "./utils/diagnosticLog";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import type { Task, AppTab } from "./types";
+import type { Task } from "./types";
+import type { MainSlot } from "./plugins/host/slots";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
 const DashboardView = React.lazy(() =>
@@ -18,9 +21,6 @@ const CalendarView = React.lazy(() =>
 );
 const StickyNotesView = React.lazy(() =>
   import("./components/StickyNotesView").then((m) => ({ default: m.StickyNotesView })),
-);
-const NewsView = React.lazy(() =>
-  import("./components/NewsView").then((m) => ({ default: m.NewsView })),
 );
 import { CelebrationOverlay } from "./components/CelebrationOverlay";
 const AnalyticsView = React.lazy(() =>
@@ -61,6 +61,8 @@ import { SunsetShutdownModal } from "./components/sunset/SunsetShutdownModal";
 import { EnergyTimeBlockModal } from "./components/energy/EnergyTimeBlockModal";
 import { QuickCaptureModal } from "./components/QuickCaptureModal";
 import { shouldPromptSunsetShutdown, getTodayString } from "./utils/sunsetShutdown";
+import { PluginHostProvider, usePluginHost } from "./plugins/host/PluginHostContext";
+import { PluginErrorBoundary } from "./plugins/host/PluginErrorBoundary";
 
 const viewFallback = (
   <div className="flex-grow flex items-center justify-center text-slate-400 text-sm py-20">
@@ -80,7 +82,6 @@ import { useWidget } from "./hooks/useWidget";
 import { useHabits } from "./hooks/useHabits";
 import { useDebouncedPersistence } from "./hooks/useDebouncedPersistence";
 import type { JournalEntry } from "./types";
-import { useSync } from "./hooks/useSync";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { PomodoroContext } from "./context/PomodoroContext";
@@ -108,7 +109,6 @@ import {
   clearDismissedJournalTodos,
   isJournalTodoDismissed,
 } from "./utils/journalTodoLink";
-import { canUseAI } from "./utils/aiEngine";
 import { usePomodoroTimer, type MicroBreakSession } from "./hooks/usePomodoroTimer";
 import { MicroBreakOverlay } from "./components/MicroBreakOverlay";
 import { getRandomMicroBreakTheme, pickMicroBreakDurationSec } from "./utils/microBreak";
@@ -118,6 +118,7 @@ import { useStoreInit } from "./hooks/useStoreInit";
 import { usePlannerAgent } from "./hooks/usePlannerAgent";
 import { SyncConflictModal } from "./components/sync/SyncConflictModal";
 import { ensureDailySnapshot } from "./utils/sync/localSnapshots";
+import { applyWindowTitle } from "./utils/windowTitle";
 
 /** 当前 webview 是否为主窗口（同步调度 / 退出刷盘只允许主窗口执行，避免挂件、便签窗口重复同步或抢先退出） */
 function isMainWebview(): boolean {
@@ -140,20 +141,24 @@ function AppInner() {
 function AppBody() {
   const { t, setLocale, locale } = useTranslation();
   const tasksHook = useTasks();
-  const tasksRef = useRef(tasksHook.tasks);
-  const completedRef = useRef(tasksHook.completedTasks);
-  useEffect(() => {
-    tasksRef.current = tasksHook.tasks;
-    completedRef.current = tasksHook.completedTasks;
-  }, [tasksHook.tasks, tasksHook.completedTasks]);
+  const {
+    tasks,
+    completedTasks,
+    handleAddTask,
+    handleEditTask,
+    handleDeleteTask,
+    handleUndoDelete,
+  } = tasksHook;
   const pomodoroHook = usePomodoro();
+  const { handleStartFocus, pomodoroTaskId, setPomodoroTaskId, setPomodoroTaskTitle } = pomodoroHook;
   const notesHook = useStickyNotes();
   const countdownHook = useCountdown();
   const customizationHook = useCustomization();
   const widgetHook = useWidget();
   const habitsHook = useHabits();
-  const { syncState } = useSync();
   const aiHook = useAI(customizationHook.customizationConfig);
+  const { aiPreviewTasks, setAiPreviewTasks, setAiInputText, setAiInputMessage, aiAutoCategorize } =
+    aiHook;
 
   const [windowLabel, setWindowLabel] = useState<string>("main");
   const [syncStatus, setSyncStatus] = useState<"synced" | "syncing" | "error">("synced");
@@ -198,7 +203,22 @@ function AppBody() {
     },
     [],
   );
-  const [microBreakSession, setMicroBreakSession] = useState<MicroBreakSession | null>(null);
+  const [activeBreak, setActiveBreak] = useState<MicroBreakSession | null>(null);
+  const [previewBreak, setPreviewBreak] = useState<MicroBreakSession | null>(null);
+  const microBreakSession = activeBreak ?? previewBreak;
+  const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelPreview = useCallback(() => {
+    if (previewTimer.current !== null) clearTimeout(previewTimer.current);
+    previewTimer.current = null;
+    setPreviewBreak(null);
+  }, []);
+  const handleMicroBreak = useCallback(
+    (session: MicroBreakSession | null) => {
+      cancelPreview();
+      setActiveBreak(session);
+    },
+    [cancelPreview],
+  );
   const [microBreakToast, setMicroBreakToast] = useState<string | null>(null);
   const microBreakToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showMicroBreakToast = useCallback((text: string) => {
@@ -207,6 +227,8 @@ function AppBody() {
     microBreakToastTimer.current = setTimeout(() => setMicroBreakToast(null), 5000);
   }, []);
   const handleTestMicroBreak = useCallback(() => {
+    if (activeBreak) return;
+    cancelPreview();
     try {
       void audioEngine.playMicroBreakSound();
     } catch {
@@ -216,27 +238,29 @@ function AppBody() {
       pomodoroHook.microBreakDurationMinSec,
       pomodoroHook.microBreakDurationMaxSec,
     );
-    const timeout = setTimeout(() => {
-      setMicroBreakSession(null);
+    previewTimer.current = setTimeout(() => {
+      cancelPreview();
       try {
         void audioEngine.playMicroBreakEndSound();
       } catch {
         // ignore audio play errors in background
       }
     }, durationSec * 1000);
-    setMicroBreakSession({
-      skip: () => {
-        clearTimeout(timeout);
-        setMicroBreakSession(null);
-      },
+    setPreviewBreak({
+      skip: cancelPreview,
       theme: getRandomMicroBreakTheme(),
       durationSec,
     });
-  }, [pomodoroHook.microBreakDurationMinSec, pomodoroHook.microBreakDurationMaxSec]);
+  }, [
+    activeBreak,
+    cancelPreview,
+    pomodoroHook.microBreakDurationMinSec,
+    pomodoroHook.microBreakDurationMaxSec,
+  ]);
   const [deleteUndoToast, setDeleteUndoToast] = useState<string | null>(null);
   const deleteUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [activeTab, setActiveTab] = useState<AppTab>("home");
+  const [activeTab, setActiveTab] = useState<MainSlot>("home");
   const [flowMode, setFlowMode] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   // 傍晚下班自动提醒日落离线（18:00后且今日未做）
@@ -266,12 +290,7 @@ function AppBody() {
   }, []);
 
   useEffect(() => {
-    document.title = t.app.title;
-    try {
-      getCurrentWebviewWindow().setTitle(t.app.title);
-    } catch {
-      /* 非 Tauri 环境忽略 */
-    }
+    void applyWindowTitle(t.app.title, (title) => getCurrentWebviewWindow().setTitle(title));
   }, [t.app.title]);
 
   useEffect(() => {
@@ -282,72 +301,6 @@ function AppBody() {
   }, [customizationHook.customizationConfig.locale, locale, setLocale]);
 
   const { journal, journalReady, journalAddTodo, handleUpsertJournal, setJournal } = usePersonal();
-
-  // 全局开关：是否把每一天的日记加入当日待办 → 同步生成/移除关联任务
-  const journalTodoTitle = useCallback((entry: JournalEntry) => {
-    return `日记 ${entry.date}`;
-  }, []);
-
-  const agentJournalCreatesRef = useRef(new Set<string>());
-  const previousJournalTodoStateRef = useRef<Map<string, string>>(new Map());
-  const previousJournalTodoToggleRef = useRef<boolean | null>(null);
-
-  useEffect(() => {
-    if (!isHydrated || !journalReady) return;
-    const knownTasks = [...tasksRef.current, ...completedRef.current];
-    const previous = previousJournalTodoStateRef.current;
-    const previousToggle = previousJournalTodoToggleRef.current;
-    const toggleChanged = previousToggle !== null && previousToggle !== journalAddTodo;
-    if (previousToggle === false && journalAddTodo) clearDismissedJournalTodos();
-    const nextState = new Map<string, string>();
-    const changedEntries: JournalEntry[] = [];
-
-    for (const entry of journal) {
-      const signature = `${entry.updatedAt || 0}:${entry.date}:${entry.content.slice(0, 200)}`;
-      nextState.set(entry.id, signature);
-      if (agentJournalCreatesRef.current.delete(entry.id)) continue;
-      // Initial hydration is a baseline, not a new edit to every old journal entry.
-      if (previousToggle !== null && (toggleChanged || previous.get(entry.id) !== signature)) {
-        changedEntries.push(entry);
-      }
-    }
-    previousJournalTodoStateRef.current = nextState;
-    previousJournalTodoToggleRef.current = journalAddTodo;
-    // 同步回写只是换了数组，日记内容没变就不生成。守卫还在时更不能新建，否则会把刚删的待办写回去。
-    if (isSyncApplying() || changedEntries.length === 0) return;
-
-    const deletedTaskIds: string[] = [];
-    for (const entry of changedEntries) {
-      if (!entry.isDaily) continue;
-      const title = journalTodoTitle(entry);
-      const linked = knownTasks.filter(
-        (task) =>
-          task.journalId === entry.id || (task.tags?.includes("日记") && task.title === title),
-      );
-      const activeLinked = tasksRef.current.filter(
-        (task) =>
-          task.journalId === entry.id || (task.tags?.includes("日记") && task.title === title),
-      );
-      if (journalAddTodo) {
-        if (isJournalTodoDismissed(entry.id, entry.date) || linked.length > 0) continue;
-        tasksHook.handleAddTask({
-          title,
-          description: entry.content.slice(0, 200),
-          notes: "",
-          category: "important-not-urgent",
-          dueDate: entry.date,
-          isExplicit: true,
-          tags: ["日记"],
-          journalId: entry.id,
-        });
-      } else {
-        for (const task of activeLinked) {
-          if (task.journalId === entry.id) deletedTaskIds.push(task.id);
-        }
-      }
-    }
-    tasksHook.handleDeleteTasks(deletedTaskIds);
-  }, [journal, journalAddTodo, isHydrated, journalReady]);
 
   // ============ handler ref 转发 (#4) ============
   // initStore 的 useEffect 依赖为 []，但需要在跨窗口 listener 里调用最新的 hook 函数。
@@ -373,6 +326,69 @@ function AppBody() {
     };
   });
 
+  // 日记变更时读最新任务，任务变更本身无需重新扫描日记。
+  const agentJournalCreatesRef = useRef(new Set<string>());
+  const previousJournalTodoStateRef = useRef<Map<string, string>>(new Map());
+  const previousJournalTodoToggleRef = useRef<boolean | null>(null);
+
+  useEffect(() => {
+    if (!isHydrated || !journalReady) return;
+    const latest = handlersRef.current.tasksHook;
+    const knownTasks = [...latest.tasks, ...latest.completedTasks];
+    const previous = previousJournalTodoStateRef.current;
+    const previousToggle = previousJournalTodoToggleRef.current;
+    const toggleChanged = previousToggle !== null && previousToggle !== journalAddTodo;
+    if (previousToggle === false && journalAddTodo) clearDismissedJournalTodos();
+    const nextState = new Map<string, string>();
+    const changedEntries: JournalEntry[] = [];
+
+    for (const entry of journal) {
+      const signature = `${entry.updatedAt || 0}:${entry.date}:${entry.content.slice(0, 200)}`;
+      nextState.set(entry.id, signature);
+      if (agentJournalCreatesRef.current.delete(entry.id)) continue;
+      // Initial hydration is a baseline, not a new edit to every old journal entry.
+      if (previousToggle !== null && (toggleChanged || previous.get(entry.id) !== signature)) {
+        changedEntries.push(entry);
+      }
+    }
+    previousJournalTodoStateRef.current = nextState;
+    previousJournalTodoToggleRef.current = journalAddTodo;
+    // 同步回写只是换了数组，日记内容没变就不生成。守卫还在时更不能新建，否则会把刚删的待办写回去。
+    if (isSyncApplying() || changedEntries.length === 0) return;
+
+    const deletedTaskIds: string[] = [];
+    for (const entry of changedEntries) {
+      if (!entry.isDaily) continue;
+      const title = `日记 ${entry.date}`;
+      const linked = knownTasks.filter(
+        (task) =>
+          task.journalId === entry.id || (task.tags?.includes("日记") && task.title === title),
+      );
+      const activeLinked = latest.tasks.filter(
+        (task) =>
+          task.journalId === entry.id || (task.tags?.includes("日记") && task.title === title),
+      );
+      if (journalAddTodo) {
+        if (isJournalTodoDismissed(entry.id, entry.date) || linked.length > 0) continue;
+        handleAddTask({
+          title,
+          description: entry.content.slice(0, 200),
+          notes: "",
+          category: "important-not-urgent",
+          dueDate: entry.date,
+          isExplicit: true,
+          tags: ["日记"],
+          journalId: entry.id,
+        });
+      } else {
+        for (const task of activeLinked) {
+          if (task.journalId === entry.id) deletedTaskIds.push(task.id);
+        }
+      }
+    }
+    latest.handleDeleteTasks(deletedTaskIds);
+  }, [journal, journalAddTodo, isHydrated, journalReady, handleAddTask]);
+
   // ============ Store Initialization ============
   const windowLabelRef = useRef("main");
   useStoreInit(handlersRef, setWindowLabel, windowLabelRef, setIsHydrated);
@@ -397,7 +413,7 @@ function AppBody() {
     completed: tasksHook.completedTasks,
     notes: notesHook.stickyNotes,
     journal,
-    addTask: tasksHook.handleAddTask,
+    addTask: handleAddTask,
     addNote: notesHook.handleAddNote,
     addJournal: (entry) => {
       agentJournalCreatesRef.current.add(entry.id);
@@ -413,19 +429,22 @@ function AppBody() {
     t,
     onCelebration: setCelebrationMessage,
     onToast: showMicroBreakToast,
-    onMicroBreak: setMicroBreakSession,
+    onMicroBreak: handleMicroBreak,
   });
 
   // Audio cleanup
   useEffect(() => {
     return () => {
+      if (previewTimer.current !== null) clearTimeout(previewTimer.current);
+      if (microBreakToastTimer.current !== null) clearTimeout(microBreakToastTimer.current);
+      if (deleteUndoTimerRef.current !== null) clearTimeout(deleteUndoTimerRef.current);
       audioEngine.close();
     };
   }, []);
 
   const handleStartFocusWithToast = useCallback(
     (taskId: string, taskTitle: string) => {
-      pomodoroHook.handleStartFocus(taskId, taskTitle);
+      handleStartFocus(taskId, taskTitle);
       showMicroBreakToast(
         (t.taskCard.startFocusToast || "已开始专注任务：「{title}」🍅").replace(
           "{title}",
@@ -433,7 +452,7 @@ function AppBody() {
         ),
       );
     },
-    [pomodoroHook.handleStartFocus, showMicroBreakToast, t.taskCard.startFocusToast],
+    [handleStartFocus, showMicroBreakToast, t.taskCard.startFocusToast],
   );
 
   // ============ 任务到期系统通知 ============
@@ -479,7 +498,7 @@ function AppBody() {
           setActiveUpdate(update);
         }
       } catch (err) {
-        console.warn("[App] Silent update check skipped/failed:", err);
+        logger.warn("[App] Silent update check skipped/failed:", err);
       }
     }, 3000);
     return () => clearTimeout(timer);
@@ -492,7 +511,7 @@ function AppBody() {
     try {
       return detectLegacySyncBackend();
     } catch (err) {
-      console.warn("[App] Legacy sync backend check failed:", err);
+      logger.warn("[App] Legacy sync backend check failed:", err);
       return null;
     }
   }, [isHydrated]);
@@ -509,9 +528,9 @@ function AppBody() {
 
   // ============ AI Confirm Tasks ============
   const handleConfirmAiTasks = useCallback(() => {
-    if (aiHook.aiPreviewTasks.length === 0) return;
-    aiHook.aiPreviewTasks.forEach((item) => {
-      tasksHook.handleAddTask({
+    if (aiPreviewTasks.length === 0) return;
+    aiPreviewTasks.forEach((item) => {
+      handleAddTask({
         title: item.title,
         description: item.description || "",
         notes: item.notes || "",
@@ -521,14 +540,14 @@ function AppBody() {
         isExplicit: true,
       });
     });
-    const count = aiHook.aiPreviewTasks.length;
-    aiHook.setAiPreviewTasks([]);
-    aiHook.setAiInputText("");
-    aiHook.setAiInputMessage({
+    const count = aiPreviewTasks.length;
+    setAiPreviewTasks([]);
+    setAiInputText("");
+    setAiInputMessage({
       type: "success",
       text: `🎉 AI 成功规划并录入 ${count} 项日程待办！`,
     });
-  }, [aiHook.aiPreviewTasks, tasksHook.handleAddTask]);
+  }, [aiPreviewTasks, handleAddTask, setAiPreviewTasks, setAiInputText, setAiInputMessage]);
 
   // ============ Celebration on Complete ============
   const originalHandleComplete = tasksHook.handleComplete;
@@ -573,19 +592,22 @@ function AppBody() {
         setCelebrationMessage(pool[Math.floor(Math.random() * pool.length)]);
       }
     },
-    [originalHandleComplete, customizationHook.customizationConfig.enableCelebration, locale],
+    [
+      originalHandleComplete,
+      customizationHook.customizationConfig.enableCelebration,
+      locale,
+      setCelebrationMessage,
+    ],
   );
 
   const wrappedHandleDeleteTask = useCallback(
     (id: string) => {
       audioEngine.playPaperSwipeSound();
-      const victim =
-        tasksHook.tasks.find((t) => t.id === id) ||
-        tasksHook.completedTasks.find((t) => t.id === id);
-      tasksHook.handleDeleteTask(id);
-      if (pomodoroHook.pomodoroTaskId === id) {
-        pomodoroHook.setPomodoroTaskId(null);
-        pomodoroHook.setPomodoroTaskTitle(null);
+      const victim = tasks.find((t) => t.id === id) || completedTasks.find((t) => t.id === id);
+      handleDeleteTask(id);
+      if (pomodoroTaskId === id) {
+        setPomodoroTaskId(null);
+        setPomodoroTaskTitle(null);
       }
       if (!victim) return;
       if (deleteUndoTimerRef.current) clearTimeout(deleteUndoTimerRef.current);
@@ -595,17 +617,17 @@ function AppBody() {
         deleteUndoTimerRef.current = null;
       }, 5000);
     },
-    [tasksHook.tasks, tasksHook.completedTasks, tasksHook.handleDeleteTask, pomodoroHook],
+    [tasks, completedTasks, handleDeleteTask, pomodoroTaskId, setPomodoroTaskId, setPomodoroTaskTitle],
   );
 
   const wrappedHandleEditTask = useCallback(
     (id: string, updates: Partial<Task>) => {
-      tasksHook.handleEditTask(id, updates);
-      if (pomodoroHook.pomodoroTaskId === id && updates.title !== undefined) {
-        pomodoroHook.setPomodoroTaskTitle(updates.title);
+      handleEditTask(id, updates);
+      if (pomodoroTaskId === id && updates.title !== undefined) {
+        setPomodoroTaskTitle(updates.title);
       }
     },
-    [tasksHook.handleEditTask, pomodoroHook],
+    [handleEditTask, pomodoroTaskId, setPomodoroTaskTitle],
   );
 
   const handleUndoDeleteClick = useCallback(() => {
@@ -614,16 +636,16 @@ function AppBody() {
       deleteUndoTimerRef.current = null;
     }
     audioEngine.playPopSound();
-    tasksHook.handleUndoDelete();
+    handleUndoDelete();
     setDeleteUndoToast(null);
-  }, [tasksHook.handleUndoDelete]);
+  }, [handleUndoDelete]);
 
   // ============ 云端同步（统一走 syncEngine）============
   const applySyncDataToState = useCallback(
     (data: SyncData) => {
       if (!data || typeof data !== "object" || !Array.isArray(data.tasks)) {
         consumeCategoryReplace();
-        if (data) console.warn("[sync] Received invalid SyncData without tasks array, ignoring", data);
+        if (data) logger.warn("[sync] Received invalid SyncData without tasks array, ignoring");
         return;
       }
       const replacements = consumeCategoryReplace();
@@ -681,14 +703,14 @@ function AppBody() {
     storage
       .init()
       .catch((error) => {
-        console.error("Failed to restore storage before roster read", error);
+        logger.error("Failed to restore storage before roster read", error);
       })
       .then(() => {
         if (cancelled) return;
         syncEngine.reloadFromStorage();
       })
       .catch((error) => {
-        console.error("Failed to restore storage", error);
+        logger.error("Failed to restore storage", error);
       });
     return () => {
       cancelled = true;
@@ -869,14 +891,14 @@ function AppBody() {
         await storage.flushNow();
         for (const result of results) {
           if (result.status === "rejected") {
-            console.error("[App] quit flush failed:", result.reason);
+            logger.error("[App] quit flush failed:", result.reason);
           }
         }
       } finally {
         try {
           await invoke("app_quit_ready");
         } catch (e) {
-          console.error("[App] app_quit_ready failed:", e);
+          logger.error("[App] app_quit_ready failed:", e);
         }
       }
     })
@@ -928,35 +950,18 @@ function AppBody() {
         pipelineTaskId: taskData.pipelineTaskId,
         id: taskData.id,
       };
-      const created = await tasksHook.handleAddTask(fullData);
-      const { taskId } = created;
+      const created = await handleAddTask(fullData);
 
-      if (
-        !isAgent &&
-        !fullData.isExplicit &&
-        customizationHook.customizationConfig.aiAutoCategorize &&
-        canUseAI(customizationHook.customizationConfig)
-      ) {
-        const aiCategory = await aiHook.aiAutoCategorize(fullData.title, fullData.description);
-        if (aiCategory && aiCategory !== fullData.category) {
-          tasksHook.setTasks((prev: Task[]) => {
-            const updated = prev.map((t) =>
-              t.id === taskId ? { ...t, category: aiCategory! } : t,
-            );
-            tasksHook.saveTasks(updated);
-            return updated;
-          });
+      // useAI 负责判断配置和开关。返回时用户可能已经改过任务。
+      if (!isAgent && !fullData.isExplicit) {
+        const category = await aiAutoCategorize(fullData.title, fullData.description);
+        if (category && category !== fullData.category) {
+          handleEditTask(created.taskId, { category }, created.newTask);
         }
       }
       return created;
     },
-    [
-      tasksHook.handleAddTask,
-      tasksHook.setTasks,
-      tasksHook.saveTasks,
-      customizationHook.customizationConfig,
-      aiHook.aiAutoCategorize,
-    ],
+    [handleAddTask, handleEditTask, aiAutoCategorize],
   );
 
   // News → action linkage (feature A): turn an article into a task / journal entry
@@ -1012,8 +1017,7 @@ function AppBody() {
         WebviewWindow.getByLabel(label)?.then((w) => w?.setFocus());
       });
     } catch (err) {
-      // eslint-disable-next-line no-console
-      console.error("创建桌面便签贴失败", err);
+      logger.error("创建桌面便签贴失败", err);
     }
   }, []);
 
@@ -1094,10 +1098,6 @@ function AppBody() {
     [journal, handleUpsertJournal],
   );
 
-  // Watercolor blobs removed — clean background for calm precision design
-
-  const widgetMineTasks = tasksHook.tasks;
-
   // ============ FloatingNote / Widget / Main Render ============
   if (windowLabel.startsWith("note-")) {
     const noteId = windowLabel.substring(5);
@@ -1108,7 +1108,7 @@ function AppBody() {
     return (
       <React.Suspense fallback={<div className="w-full h-screen bg-[#FAFAF8]" />}>
         <WidgetWindow
-          tasks={widgetMineTasks}
+          tasks={tasks}
           completedTasks={tasksHook.completedTasks}
           stickyNotes={notesHook.stickyNotes}
           progressPercentage={tasksHook.progressPercentage}
@@ -1117,6 +1117,8 @@ function AppBody() {
           handleToggleWidgetLock={widgetHook.handleToggleWidgetLock}
           handleComplete={wrappedHandleComplete}
           handleSnooze={tasksHook.handleSnooze}
+          handleToggleSubtask={tasksHook.handleToggleSubtask}
+          handleAddSubtask={tasksHook.handleAddSubtask}
           handleAddNote={notesHook.handleAddNote}
           handleDeleteNote={notesHook.handleDeleteNote}
           handleEditNoteText={notesHook.handleEditNoteText}
@@ -1132,15 +1134,16 @@ function AppBody() {
           breakDuration={pomodoroHook.breakDuration}
           setBreakDuration={pomodoroHook.setBreakDuration}
           syncPomodoro={pomodoroHook.syncPomodoro}
-          setTasks={tasksHook.setTasks}
-          saveTasks={tasksHook.saveTasks}
-          syncState={syncState}
+          handleAddTask={handleAddTask}
+          handleEditTask={wrappedHandleEditTask}
+          handleSaveNotes={tasksHook.handleSaveNotes}
+          handleUpdateTags={tasksHook.handleUpdateTags}
           customizationConfig={customizationHook.customizationConfig}
-          pomodoroTaskId={pomodoroHook.pomodoroTaskId}
+          pomodoroTaskId={pomodoroTaskId}
           pomodoroTaskTitle={pomodoroHook.pomodoroTaskTitle}
-          setPomodoroTaskId={pomodoroHook.setPomodoroTaskId}
-          setPomodoroTaskTitle={pomodoroHook.setPomodoroTaskTitle}
-          handleStartFocus={pomodoroHook.handleStartFocus}
+          setPomodoroTaskId={setPomodoroTaskId}
+          setPomodoroTaskTitle={setPomodoroTaskTitle}
+          handleStartFocus={handleStartFocus}
           handleToggleFavorite={tasksHook.handleToggleFavorite}
           celebrationMessage={celebrationData?.message || null}
           onClearCelebration={() => setCelebrationMessage(null)}
@@ -1151,166 +1154,201 @@ function AppBody() {
   }
 
   return (
-    <PomodoroContext.Provider value={pomodoroHook}>
-      <MainLayout
-        flowMode={flowMode}
-        setFlowMode={setFlowMode}
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        t={t}
-        fontFamily={customizationHook.customizationConfig.fontFamily || "sans"}
-        tasks={tasksHook.tasks}
-        completedTasks={tasksHook.completedTasks}
-        journal={journal}
-        progressPercentage={tasksHook.progressPercentage}
-        wrappedHandleComplete={wrappedHandleComplete}
-        handleDeleteTask={wrappedHandleDeleteTask}
-        handleTaskClick={tasksHook.handleTaskClick}
-        handleCloseDetail={tasksHook.handleCloseDetail}
-        handleToggleSubtask={tasksHook.handleToggleSubtask}
-        handleAddSubtask={tasksHook.handleAddSubtask}
-        handleSaveNotes={tasksHook.handleSaveNotes}
-        handleUpdateTags={tasksHook.handleUpdateTags}
-        handleEditTask={wrappedHandleEditTask}
-        handleUndoComplete={tasksHook.handleUndoComplete}
-        handleToggleFavorite={tasksHook.handleToggleFavorite}
-        handleTogglePin={tasksHook.handleTogglePin}
-        handleAddTaskWithAI={handleAddTaskWithAI}
-        handleConfirmAiTasks={handleConfirmAiTasks}
-        expandedNoteId={tasksHook.expandedNoteId}
-        setExpandedNoteId={tasksHook.setExpandedNoteId}
-        editingNotes={tasksHook.editingNotes}
-        setEditingNotes={tasksHook.setEditingNotes}
-        detailTaskId={tasksHook.detailTaskId}
-        notesHook={notesHook}
-        countdownHook={countdownHook}
-        widgetHook={widgetHook}
-        aiHook={aiHook}
-        customizationHook={customizationHook}
-        habitsHook={habitsHook}
-        handlePinNoteToDesktop={handlePinNoteToDesktop}
-        celebrationData={celebrationData}
-        onClearCelebration={() => setCelebrationData(null)}
-        deleteUndoToast={deleteUndoToast}
-        onUndoDelete={handleUndoDeleteClick}
-        syncStatus={syncStatus}
-        lastBackupTime={lastBackupTime}
-        commandPaletteOpen={commandPaletteOpen}
-        setCommandPaletteOpen={setCommandPaletteOpen}
-        windowLabel={windowLabel}
-        resetTasks={tasksHook.resetTasks}
-        handleStartFocus={handleStartFocusWithToast}
-        activeFocusTaskId={pomodoroHook.pomodoroTaskId}
-        isPomodoroActive={pomodoroHook.pomodoroIsActive}
-        pomodoroLogs={pomodoroHook.pomodoroLogs}
-        alertSoundType={pomodoroHook.alertSoundType}
-        setAlertSoundType={pomodoroHook.setAlertSoundType}
-        handleClearCompleted={tasksHook.handleClearCompleted}
-        onNewsSaveTask={handleNewsSaveTask}
-        onNewsSaveJournal={handleNewsSaveJournal}
-        onTestMicroBreak={handleTestMicroBreak}
-        onOpenSunsetShutdown={() => setSunsetShutdownOpen(true)}
-        onOpenEnergyTimeBlock={() => setEnergyTimeBlockOpen(true)}
-        onOpenQuickCapture={() => setQuickCaptureOpen(true)}
-      />
-      <SunsetShutdownModal
-        isOpen={sunsetShutdownOpen}
-        onClose={() => {
-          setSunsetShutdownOpen(false);
-          try {
-            localStorage.setItem("tongyun_last_sunset_date", getTodayString());
-          } catch {
-            // ignore localStorage quota errors
-          }
-        }}
-        tasks={tasksHook.tasks}
-        completedTasks={tasksHook.completedTasks}
-        pomodoroLogs={pomodoroHook.pomodoroLogs}
-        onUpdateTasks={(updated) => tasksHook.saveTasks(updated)}
-        onAppendJournalNote={handleSunsetTomorrowAnchor}
-      />
-      <EnergyTimeBlockModal
-        isOpen={energyTimeBlockOpen}
-        onClose={() => setEnergyTimeBlockOpen(false)}
-        tasks={tasksHook.tasks}
-        onStartFocus={(taskId, title) => {
-          setEnergyTimeBlockOpen(false);
-          handleStartFocusWithToast(taskId, title);
-        }}
-        onUpdateTask={(task) => {
-          wrappedHandleEditTask(task.id, task);
-        }}
-      />
-      <QuickCaptureModal
-        isOpen={quickCaptureOpen}
-        onClose={() => setQuickCaptureOpen(false)}
-        onAddTask={handleQuickCaptureTask}
-        onAddNote={handleQuickCaptureNote}
-        onAppendJournal={handleQuickCaptureJournal}
-        onToast={showMicroBreakToast}
-      />
-      {dueNotifications.reminders.length > 0 && (
-        <div className="fixed bottom-5 right-5 z-[95] max-w-80 max-h-64 overflow-y-auto space-y-2">
-          {dueNotifications.reminders.map((reminder) => (
-            <div key={reminder.taskId} role="status" className="rounded-xl border bg-white dark:bg-[#26282E] shadow-lg p-3 text-xs text-slate-800 dark:text-slate-100">
-              <p className="font-semibold break-words">{reminder.title}</p>
-              <p className="mt-1">{reminder.body}</p>
-              <div className="flex flex-wrap gap-3 mt-2">
-                <button type="button" className="underline" onClick={() => {
-                  const task = tasksHook.tasks.find((item) => item.id === reminder.taskId);
-                  if (task?.dependsOn?.some((id) => tasksHook.tasks.some((open) => open.id === id))) {
-                    showMicroBreakToast(locale === "en" ? "Complete the prerequisite tasks first." : "请先完成前置任务");
-                    return;
-                  }
-                  wrappedHandleComplete(reminder.taskId);
-                  dueNotifications.dismiss(reminder.taskId);
-                }}>{locale === "en" ? "Complete" : "完成"}</button>
-                <button type="button" className="underline" onClick={() => dueNotifications.snooze(reminder.taskId)}>{locale === "en" ? "In 10 minutes" : "10 分钟后提醒"}</button>
-                <button type="button" className="underline" onClick={() => dueNotifications.dismiss(reminder.taskId)}>{locale === "en" ? "Dismiss" : "关闭"}</button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-      {microBreakSession && (
-        <MicroBreakOverlay
-          onSkip={microBreakSession.skip}
-          initialTheme={microBreakSession.theme}
-          durationSec={microBreakSession.durationSec}
+    <PluginHostProvider
+      saveTask={handleNewsSaveTask}
+      saveJournal={handleNewsSaveJournal}
+      config={customizationHook.customizationConfig}
+    >
+      <PomodoroContext.Provider value={pomodoroHook}>
+        <MainLayout
+          flowMode={flowMode}
+          setFlowMode={setFlowMode}
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          t={t}
+          fontFamily={customizationHook.customizationConfig.fontFamily || "sans"}
+          tasks={tasksHook.tasks}
+          completedTasks={tasksHook.completedTasks}
+          journal={journal}
+          progressPercentage={tasksHook.progressPercentage}
+          wrappedHandleComplete={wrappedHandleComplete}
+          handleDeleteTask={wrappedHandleDeleteTask}
+          handleTaskClick={tasksHook.handleTaskClick}
+          handleCloseDetail={tasksHook.handleCloseDetail}
+          handleToggleSubtask={tasksHook.handleToggleSubtask}
+          handleAddSubtask={tasksHook.handleAddSubtask}
+          handleSaveNotes={tasksHook.handleSaveNotes}
+          handleUpdateTags={tasksHook.handleUpdateTags}
+          handleEditTask={wrappedHandleEditTask}
+          handleUndoComplete={tasksHook.handleUndoComplete}
+          handleToggleFavorite={tasksHook.handleToggleFavorite}
+          handleTogglePin={tasksHook.handleTogglePin}
+          handleAddTaskWithAI={handleAddTaskWithAI}
+          handleConfirmAiTasks={handleConfirmAiTasks}
+          expandedNoteId={tasksHook.expandedNoteId}
+          setExpandedNoteId={tasksHook.setExpandedNoteId}
+          editingNotes={tasksHook.editingNotes}
+          setEditingNotes={tasksHook.setEditingNotes}
+          detailTaskId={tasksHook.detailTaskId}
+          notesHook={notesHook}
+          countdownHook={countdownHook}
+          widgetHook={widgetHook}
+          aiHook={aiHook}
+          customizationHook={customizationHook}
+          habitsHook={habitsHook}
+          handlePinNoteToDesktop={handlePinNoteToDesktop}
+          celebrationData={celebrationData}
+          onClearCelebration={() => setCelebrationData(null)}
+          deleteUndoToast={deleteUndoToast}
+          onUndoDelete={handleUndoDeleteClick}
+          syncStatus={syncStatus}
+          lastBackupTime={lastBackupTime}
+          commandPaletteOpen={commandPaletteOpen}
+          setCommandPaletteOpen={setCommandPaletteOpen}
+          windowLabel={windowLabel}
+          resetTasks={tasksHook.resetTasks}
+          handleStartFocus={handleStartFocusWithToast}
+          activeFocusTaskId={pomodoroTaskId}
+          isPomodoroActive={pomodoroHook.pomodoroIsActive}
+          pomodoroLogs={pomodoroHook.pomodoroLogs}
+          alertSoundType={pomodoroHook.alertSoundType}
+          setAlertSoundType={pomodoroHook.setAlertSoundType}
+          handleClearCompleted={tasksHook.handleClearCompleted}
+          onTestMicroBreak={handleTestMicroBreak}
+          onOpenSunsetShutdown={() => setSunsetShutdownOpen(true)}
+          onOpenEnergyTimeBlock={() => setEnergyTimeBlockOpen(true)}
+          onOpenQuickCapture={() => setQuickCaptureOpen(true)}
         />
-      )}
-      {microBreakToast && !microBreakSession && (
-        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-[90] px-4 py-2.5 rounded-xl bg-[#2D323A] text-white text-xs font-bold shadow-lg animate-fade-in-up">
-          {microBreakToast}
-        </div>
-      )}
-      {activeUpdate && (
-        <UpdateModal
-          update={activeUpdate}
+        <SunsetShutdownModal
+          isOpen={sunsetShutdownOpen}
           onClose={() => {
-            activeUpdate.close().catch(() => {});
-            setActiveUpdate(null);
+            setSunsetShutdownOpen(false);
+            try {
+              localStorage.setItem("tongyun_last_sunset_date", getTodayString());
+            } catch {
+              // ignore localStorage quota errors
+            }
+          }}
+          tasks={tasksHook.tasks}
+          completedTasks={tasksHook.completedTasks}
+          pomodoroLogs={pomodoroHook.pomodoroLogs}
+          onUpdateTasks={(updated) => tasksHook.saveTasks(updated)}
+          onAppendJournalNote={handleSunsetTomorrowAnchor}
+        />
+        <EnergyTimeBlockModal
+          isOpen={energyTimeBlockOpen}
+          onClose={() => setEnergyTimeBlockOpen(false)}
+          tasks={tasksHook.tasks}
+          onStartFocus={(taskId, title) => {
+            setEnergyTimeBlockOpen(false);
+            handleStartFocusWithToast(taskId, title);
+          }}
+          onUpdateTask={(task) => {
+            wrappedHandleEditTask(task.id, task);
           }}
         />
-      )}
-      {showLegacySyncNotice && (
-        <LegacySyncNotice
-          onClose={() => setLegacyNoticeDismissed(true)}
-          onGoSettings={handleGoSettingsFromNotice}
+        <QuickCaptureModal
+          isOpen={quickCaptureOpen}
+          onClose={() => setQuickCaptureOpen(false)}
+          onAddTask={handleQuickCaptureTask}
+          onAddNote={handleQuickCaptureNote}
+          onAppendJournal={handleQuickCaptureJournal}
+          onToast={showMicroBreakToast}
         />
-      )}
-      {syncEngine.status === "conflict" &&
-        syncConflicts.length > 0 &&
-        conflictDismissedKey !== conflictSetKey && (
-          <SyncConflictModal
-            conflicts={syncConflicts}
-            onResolve={async (choice) => {
-              await syncEngine.resolveConflicts(choice);
-            }}
-            onClose={() => setConflictDismissedKey(conflictSetKey)}
+        {dueNotifications.reminders.length > 0 && (
+          <div className="fixed bottom-5 right-5 z-[95] max-w-80 max-h-64 overflow-y-auto space-y-2">
+            {dueNotifications.reminders.map((reminder) => (
+              <div
+                key={reminder.taskId}
+                role="status"
+                className="rounded-xl border bg-white dark:bg-[#26282E] shadow-lg p-3 text-xs text-slate-800 dark:text-slate-100"
+              >
+                <p className="font-semibold break-words">{reminder.title}</p>
+                <p className="mt-1">{reminder.body}</p>
+                <div className="flex flex-wrap gap-3 mt-2">
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => {
+                      const task = tasksHook.tasks.find((item) => item.id === reminder.taskId);
+                      if (
+                        task?.dependsOn?.some((id) =>
+                          tasksHook.tasks.some((open) => open.id === id),
+                        )
+                      ) {
+                        showMicroBreakToast(
+                          locale === "en"
+                            ? "Complete the prerequisite tasks first."
+                            : "请先完成前置任务",
+                        );
+                        return;
+                      }
+                      wrappedHandleComplete(reminder.taskId);
+                      dueNotifications.dismiss(reminder.taskId);
+                    }}
+                  >
+                    {locale === "en" ? "Complete" : "完成"}
+                  </button>
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => dueNotifications.snooze(reminder.taskId)}
+                  >
+                    {locale === "en" ? "In 10 minutes" : "10 分钟后提醒"}
+                  </button>
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => dueNotifications.dismiss(reminder.taskId)}
+                  >
+                    {locale === "en" ? "Dismiss" : "关闭"}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        {microBreakSession && (
+          <MicroBreakOverlay
+            key={activeBreak ? "timer" : "preview"}
+            onSkip={microBreakSession.skip}
+            initialTheme={microBreakSession.theme}
+            durationSec={microBreakSession.durationSec}
           />
         )}
-    </PomodoroContext.Provider>
+        {microBreakToast && !microBreakSession && (
+          <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-[90] px-4 py-2.5 rounded-xl bg-[#2D323A] text-white text-xs font-bold shadow-lg animate-fade-in-up">
+            {microBreakToast}
+          </div>
+        )}
+        {activeUpdate && (
+          <UpdateModal
+            update={activeUpdate}
+            onClose={() => {
+              activeUpdate.close().catch(() => {});
+              setActiveUpdate(null);
+            }}
+          />
+        )}
+        {showLegacySyncNotice && (
+          <LegacySyncNotice
+            onClose={() => setLegacyNoticeDismissed(true)}
+            onGoSettings={handleGoSettingsFromNotice}
+          />
+        )}
+        {syncEngine.status === "conflict" &&
+          syncConflicts.length > 0 &&
+          conflictDismissedKey !== conflictSetKey && (
+            <SyncConflictModal
+              conflicts={syncConflicts}
+              onResolve={async (choice) => {
+                await syncEngine.resolveConflicts(choice);
+              }}
+              onClose={() => setConflictDismissedKey(conflictSetKey)}
+            />
+          )}
+      </PomodoroContext.Provider>
+    </PluginHostProvider>
   );
 }
 
@@ -1318,8 +1356,8 @@ function AppBody() {
 interface MainLayoutProps {
   flowMode: boolean;
   setFlowMode: (v: boolean) => void;
-  activeTab: AppTab;
-  setActiveTab: (v: AppTab) => void;
+  activeTab: MainSlot;
+  setActiveTab: (v: MainSlot) => void;
   t: ReturnType<typeof useTranslation>["t"];
   fontFamily: string;
   tasks: Task[];
@@ -1372,8 +1410,6 @@ interface MainLayoutProps {
   windowLabel: string;
   resetTasks: () => void;
   handleClearCompleted: () => void;
-  onNewsSaveTask: (ref: { title: string; url: string }) => void;
-  onNewsSaveJournal: (ref: { title: string; url: string; description?: string }) => void;
   onTestMicroBreak: () => void;
   onOpenSunsetShutdown: () => void;
   onOpenEnergyTimeBlock: () => void;
@@ -1434,16 +1470,21 @@ const MainLayout = React.memo(function MainLayout({
   windowLabel,
   resetTasks,
   handleClearCompleted,
-  onNewsSaveTask,
-  onNewsSaveJournal,
   onTestMicroBreak,
   onOpenSunsetShutdown,
   onOpenEnergyTimeBlock,
   onOpenQuickCapture,
 }: MainLayoutProps) {
   const [journalDate, setJournalDate] = useState<string>();
+  const { host, revision, bridges, markFailed } = usePluginHost();
+  useEffect(() => {
+    const next = host.normalizeSlot(activeTab);
+    if (next !== activeTab) setActiveTab(next);
+  }, [activeTab, host, revision, setActiveTab]);
+  const pluginId = host.idForLocation(activeTab);
+  const pluginRecord = pluginId ? host.record(pluginId) : undefined;
+  const pluginApi = pluginId ? host.viewApi(pluginId, bridges) : null;
   const mainContent = useMemo(() => {
-
     return (
       <main
         className={`flex-grow ${
@@ -1457,48 +1498,52 @@ const MainLayout = React.memo(function MainLayout({
             <header className="flex justify-between items-center border-b border-[#EFEBE4] dark:border-[#33353A] pb-4">
               <div>
                 <h2 className="text-xl font-bold tracking-wide text-[#2D323A] dark:text-slate-100">
-                  {activeTab === "list"
-                    ? t.header.list
-                    : activeTab === "calendar"
-                      ? t.header.calendar
-                      : activeTab === "notes"
-                        ? t.header.notes
-                        : activeTab === "analytics"
-                          ? t.header.analytics
-                          : activeTab === "completed"
-                            ? t.header.completed
-                            : activeTab === "countdown"
-                              ? t.header.countdown
-                              : activeTab === "news"
-                                ? t.header.news
-                                : activeTab === "gantt"
-                                  ? "甘特图"
-                                  : activeTab === "journal"
-                                    ? t.journal?.title || "日记手账"
-                                    : activeTab === "memory"
-                                      ? t.sidebar?.memory || "时光长廊"
-                                      : t.sidebar.settings}
+                  {pluginRecord?.status === "enabled"
+                    ? pluginRecord.plugin.manifest.name
+                    : activeTab === "list"
+                      ? t.header.list
+                      : activeTab === "calendar"
+                        ? t.header.calendar
+                        : activeTab === "notes"
+                          ? t.header.notes
+                          : activeTab === "analytics"
+                            ? t.header.analytics
+                            : activeTab === "completed"
+                              ? t.header.completed
+                              : activeTab === "countdown"
+                                ? t.header.countdown
+                                : activeTab === "news"
+                                  ? t.header.news
+                                  : activeTab === "gantt"
+                                    ? "甘特图"
+                                    : activeTab === "journal"
+                                      ? t.journal?.title || "日记手账"
+                                      : activeTab === "memory"
+                                        ? t.sidebar?.memory || "时光长廊"
+                                        : t.sidebar.settings}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium">
-                  {activeTab === "list"
-                    ? t.header.listDesc
-                    : activeTab === "calendar"
-                      ? t.header.calendarDesc
-                      : activeTab === "notes"
-                        ? t.header.notesDesc
-                        : activeTab === "analytics"
-                          ? t.header.analyticsDesc
-                          : activeTab === "completed"
-                            ? t.header.completedDesc
-                            : activeTab === "countdown"
-                              ? t.header.countdownDesc
-                              : activeTab === "settings"
-                                ? t.header.settingsDesc
-                                : activeTab === "news"
-                                  ? t.header.newsDesc
-                                  : activeTab === "memory"
-                                    ? t.header.memoryDesc
-                                    : t.header.homeDesc}
+                  {pluginRecord?.status === "enabled"
+                    ? pluginRecord.plugin.manifest.description
+                    : activeTab === "list"
+                      ? t.header.listDesc
+                      : activeTab === "calendar"
+                        ? t.header.calendarDesc
+                        : activeTab === "notes"
+                          ? t.header.notesDesc
+                          : activeTab === "analytics"
+                            ? t.header.analyticsDesc
+                            : activeTab === "completed"
+                              ? t.header.completedDesc
+                              : activeTab === "countdown"
+                                ? t.header.countdownDesc
+                                : activeTab === "settings"
+                                  ? t.header.settingsDesc
+                                  : activeTab === "news"
+                                    ? t.header.newsDesc
+                                    : activeTab === "memory"
+                                      ? t.header.memoryDesc
+                                      : t.header.homeDesc}
                 </p>
               </div>
               {activeTab === "list" && (
@@ -1785,12 +1830,13 @@ const MainLayout = React.memo(function MainLayout({
             onPinNoteToDesktop={handlePinNoteToDesktop}
           />
         )}
-        {activeTab === "news" && (
-          <NewsView
-            config={customizationHook.customizationConfig}
-            onSaveTask={onNewsSaveTask}
-            onSaveJournal={onNewsSaveJournal}
-          />
+        {pluginApi && pluginRecord?.status === "enabled" && pluginRecord.plugin.renderView && (
+          <PluginErrorBoundary
+            pluginName={pluginRecord.plugin.manifest.name}
+            onFail={(message) => markFailed(pluginRecord.plugin.manifest.id, message)}
+          >
+            {pluginRecord.plugin.renderView(pluginApi)}
+          </PluginErrorBoundary>
         )}
         {activeTab === "analytics" && (
           <AnalyticsView
@@ -1861,15 +1907,10 @@ const MainLayout = React.memo(function MainLayout({
     journal,
     journalDate,
     t,
-    fontFamily,
     wrappedHandleComplete,
     handleDeleteTask,
     handleTaskClick,
-    handleCloseDetail,
-    handleToggleSubtask,
-    handleAddSubtask,
     handleSaveNotes,
-    handleUpdateTags,
     handleEditTask,
     handleUndoComplete,
     handleToggleFavorite,
@@ -1880,7 +1921,6 @@ const MainLayout = React.memo(function MainLayout({
     setExpandedNoteId,
     editingNotes,
     setEditingNotes,
-    detailTaskId,
     aiHook,
     handleStartFocus,
     activeFocusTaskId,
@@ -1900,8 +1940,13 @@ const MainLayout = React.memo(function MainLayout({
     countdownHook.handleAddCountdown,
     countdownHook.handleDeleteCountdown,
     habitsHook,
-    onNewsSaveTask,
-    onNewsSaveJournal,
+    pluginId,
+    pluginRecord?.status,
+    pluginRecord?.plugin,
+    pluginApi,
+    revision,
+    markFailed,
+    onTestMicroBreak,
     setActiveTab,
     handlePinNoteToDesktop,
     resetTasks,
@@ -2102,14 +2147,8 @@ class AppErrorBoundary extends React.Component<
     return { hasError: true, error };
   }
   componentDidCatch(error: Error, info: React.ErrorInfo) {
-    // eslint-disable-next-line no-console
-    console.error("AppErrorBoundary caught:", error.message, error.stack);
-    // eslint-disable-next-line no-console
-    console.error("Component stack:", info.componentStack);
-    void import("./utils/diagnosticLog").then(({ flushDiagnosticLog, recordDiagnostic }) => {
-      recordDiagnostic(`AppErrorBoundary ${error.message}\n${error.stack || ""}\n${info.componentStack || ""}`);
-      return flushDiagnosticLog();
-    });
+    logger.error("AppErrorBoundary caught:", error, info.componentStack);
+    void flushDiagnosticLog();
   }
   render() {
     if (this.state.hasError) {

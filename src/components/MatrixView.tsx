@@ -265,7 +265,8 @@ export const MatrixView: React.FC<MatrixViewProps> = React.memo(
             )}
             <TaskFilterMenu label={showEveningOnly ? (locale === "en" ? "This Evening" : "今晚清单") : (locale === "en" ? "More" : "更多")} active={showEveningOnly || showMethodologyHelp}>
             <button
-              onClick={() => setShowEveningOnly(!showEveningOnly)}
+              aria-pressed={showEveningOnly}
+              onClick={() => setShowEveningOnly((only) => !only)}
               className={`min-h-8 flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
                 showEveningOnly
                   ? "bg-[#8D82C4]/20 text-[#5C528B] dark:text-[#C5BCF0] border-[#8D82C4]/50 shadow-2xs"

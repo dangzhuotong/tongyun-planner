@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { ExternalLink, GripVertical, Link2, Plus, Radio, Trash2, X } from "lucide-react";
 import { useTranslation } from "../i18n/LanguageContext";
-import { listenExternalPlayerClosed, setExternalPlayerUrl } from "../utils/externalPlayer";
+import { setExternalPlayerUrl } from "../utils/externalPlayer";
+import { resolveNoisePlayback, syncNoiseMedia, type StopReason } from "./customNoisePlayback";
 import { openExternal } from "../utils/openExternal";
 import {
   appendCustomNoiseLink,
@@ -56,14 +57,14 @@ interface CustomNoiseWindowProps {
   onClose: () => void;
   /** 每次递增表示内置白噪音开始播放，外部播放器需要停下。 */
   stopSignal: number;
-  /** 每次递增表示番茄钟专注起噪或恢复播放外部音源。 */
-  playSignal?: number;
+  /** 由侧栏或番茄钟控制，打开收藏面板本身不触发播放。 */
+  playing: boolean;
   /** 外部音源音量（0~1）。 */
   volume?: number;
   /** 外部音源开始播放时，通知上层联动状态。 */
   onStartExternal?: (id: string) => void;
   /** 外部音源停止播放时回调。 */
-  onStopExternal?: () => void;
+  onStopExternal?: (reason: StopReason) => void;
   /** 窗口可见性。若为 false 则隐藏（但仍可保持后台播放）。 */
   visible?: boolean;
 }
@@ -71,7 +72,7 @@ interface CustomNoiseWindowProps {
 export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
   onClose,
   stopSignal,
-  playSignal,
+  playing,
   volume,
   onStartExternal,
   onStopExternal,
@@ -81,7 +82,9 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
   const s = t.sidebar;
 
   const [links, setLinks] = useState<CustomNoiseLink[]>(() => loadCustomNoiseLinks());
-  const [activeId, setActiveId] = useState<string | null>(() => loadCustomNoiseActiveId());
+  const [selectedId, setSelectedId] = useState(loadCustomNoiseActiveId);
+  const [playbackFailed, setPlaybackFailed] = useState(false);
+  const { selected, activeId, externalUrl } = resolveNoisePlayback(links, selectedId, playing);
   const [input, setInput] = useState("");
   const [error, setError] = useState<CustomNoiseError | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -93,11 +96,17 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
   const positionRef = useRef(position);
   const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
-  const consumedPlaySignalRef = useRef<number | null>(null);
+  const lastStopSignal = useRef(stopSignal);
   const onStartExternalRef = useRef(onStartExternal);
   const onStopExternalRef = useRef(onStopExternal);
-  onStartExternalRef.current = onStartExternal;
-  onStopExternalRef.current = onStopExternal;
+  useEffect(() => {
+    onStartExternalRef.current = onStartExternal;
+    onStopExternalRef.current = onStopExternal;
+  }, [onStartExternal, onStopExternal]);
+
+  // 回退到首条后也要记住它，避免下次恢复或删除时仍指向旧条目。
+  if (playing && selected && selected.id !== selectedId) setSelectedId(selected.id);
+  if (playing && playbackFailed) setPlaybackFailed(false);
 
   const moveTo = useCallback((next: WindowPosition) => {
     positionRef.current = next;
@@ -117,39 +126,40 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
     return () => saveCustomNoiseWindowPosition(positionRef.current);
   }, []);
 
-  // 音量同步至原生多媒体标签（直链音频/视频）
+  // 外部播放已由父级停下时无需回调。其他入口启动了内置音源时也要互斥。
   useEffect(() => {
-    if (mediaRef.current && typeof volume === "number") {
-      mediaRef.current.volume = Math.max(0, Math.min(1, volume));
+    const stopping = lastStopSignal.current !== stopSignal;
+    lastStopSignal.current = stopSignal;
+    if (!playing) return;
+    if (stopping || !selected) {
+      onStopExternalRef.current?.("auto");
+      return;
     }
-  }, [volume, activeId]);
+    saveCustomNoiseActiveId(selected.id);
+  }, [playing, selected, stopSignal]);
 
-  // 内置白噪音开始播放时收起外部播放器（渲染期对齐，避免额外一次 effect 提交）。
-  const [lastStopSignal, setLastStopSignal] = useState(stopSignal);
-  if (lastStopSignal !== stopSignal) {
-    setLastStopSignal(stopSignal);
-    if (activeId !== null) {
-      setActiveId(null);
-      onStopExternal?.();
-    }
-  }
-
-  // 播放信号只消费一次。回调父级不得再把信号加一，否则渲染和回调会互相触发。
+  const mediaLink = selected?.kind === "media" ? selected : null;
+  const mediaVolume = Math.max(0, Math.min(1, volume ?? 0.35));
   useEffect(() => {
-    const signal = playSignal ?? 0;
-    if (consumedPlaySignalRef.current === signal) return;
-    const firstSight = consumedPlaySignalRef.current === null;
-    consumedPlaySignalRef.current = signal;
-    if (firstSight && signal === 0) return;
+    const media = mediaRef.current;
+    if (!media) return;
+    media.volume = mediaVolume;
+    media.muted = mediaVolume === 0;
+  }, [mediaVolume, mediaLink]);
 
-    const targetId = activeId ?? (links.length > 0 ? links[0].id : null);
-    if (!targetId) return;
-    if (activeId !== targetId) {
-      setActiveId(targetId);
-      saveCustomNoiseActiveId(targetId);
-    }
-    onStartExternalRef.current?.(targetId);
-  }, [playSignal, activeId, links]);
+  useEffect(() => {
+    const media = mediaRef.current;
+    if (!media || !mediaLink) return;
+    return syncNoiseMedia(
+      media,
+      playing,
+      () => onStartExternalRef.current?.(mediaLink.id),
+      (reason, failed) => {
+        setPlaybackFailed(failed);
+        onStopExternalRef.current?.(reason);
+      },
+    );
+  }, [mediaLink, playing]);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -195,19 +205,16 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
     setLinks(result.links);
     setInput("");
     setError(null);
-    setActiveId(result.link!.id);
-    saveCustomNoiseActiveId(result.link!.id);
+    setSelectedId(result.link!.id);
     onStartExternal?.(result.link!.id);
   };
 
   const handlePlay = (id: string) => {
     if (activeId === id) {
-      setActiveId(null);
-      onStopExternal?.();
+      onStopExternal?.("manual");
       return;
     }
-    setActiveId(id);
-    saveCustomNoiseActiveId(id);
+    setSelectedId(id);
     onStartExternal?.(id);
   };
 
@@ -215,11 +222,12 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
     const next = removeCustomNoiseLink(links, id);
     saveCustomNoiseLinks(next);
     setLinks(next);
-    if (activeId === id) {
-      setActiveId(null);
+    if (selectedId === id) {
+      setSelectedId(null);
       saveCustomNoiseActiveId(null);
-      onStopExternal?.();
+      setPlaybackFailed(false);
     }
+    if (activeId === id) onStopExternal?.("manual");
   };
 
   const errorText = useMemo(() => {
@@ -234,43 +242,16 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
     return messages[error];
   }, [error, s]);
 
-  const activeLink = links.find((link) => link.id === activeId) ?? null;
-  const externalEmbedUrl =
-    activeLink && activeLink.kind !== "media" ? activeLink.embedUrl : null;
-
-  // YouTube / B 站放到独立窗口。主 WebView 不再挂第三方页面，页面卡死也不会冻住主界面。
   useEffect(() => {
-    let cancelled = false;
-    void setExternalPlayerUrl(externalEmbedUrl).catch((error) => {
-      if (!cancelled) console.warn("[noise] external player", error);
+    void setExternalPlayerUrl(externalUrl, (reason) => {
+      setPlaybackFailed(reason === "auto");
+      onStopExternalRef.current?.(reason);
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [externalEmbedUrl]);
+  }, [externalUrl]);
 
   useEffect(() => {
     return () => {
       void setExternalPlayerUrl(null);
-    };
-  }, []);
-
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let cancelled = false;
-    void listenExternalPlayerClosed(() => {
-      setActiveId(null);
-      saveCustomNoiseActiveId(null);
-      onStopExternalRef.current?.();
-    })
-      .then((stop) => {
-        if (cancelled) stop();
-        else unlisten = stop;
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-      unlisten?.();
     };
   }, []);
 
@@ -366,6 +347,7 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
                   <button
                     type="button"
                     onClick={() => handlePlay(link.id)}
+                    aria-pressed={link.id === activeId}
                     className="flex-grow min-w-0 flex items-center gap-1.5 text-left cursor-pointer"
                     title={link.url}
                   >
@@ -389,24 +371,27 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
           </ul>
         )}
 
-        {activeLink && (
+        {playbackFailed && selected && (
+          <div role="alert" className="text-[10px] text-red-500 dark:text-red-400 leading-tight">
+            {s.customNoiseErrPlayback}
+            <button type="button" className="ml-1 underline" onClick={() => handlePlay(selected.id)}>
+              {s.customNoiseRetry}
+            </button>
+          </div>
+        )}
+
+        {selected && (
           <div className="rounded-lg overflow-hidden border border-slate-200 dark:border-[#33353A] bg-black/5 dark:bg-black/20">
-            {activeLink.kind === "media" ? (
-              /\.(mp4|webm|m3u8)$/i.test(activeLink.embedUrl.split(/[?#]/)[0]) ? (
+            {selected.kind === "media" ? (
+              /\.(mp4|webm|m3u8)$/i.test(selected.embedUrl.split(/[?#]/)[0]) ? (
                 <video
                   ref={(el) => {
                     mediaRef.current = el;
                   }}
-                  key={activeLink.id}
-                  src={activeLink.embedUrl}
+                  key={selected.id}
+                  src={selected.embedUrl}
                   controls
-                  autoPlay
-                  onLoadedMetadata={(e) => {
-                    (e.currentTarget as HTMLVideoElement).volume = Math.max(
-                      0,
-                      Math.min(1, volume ?? 0.35),
-                    );
-                  }}
+                  preload="none"
                   className="w-full h-[150px] bg-black"
                   data-testid="custom-noise-media"
                 />
@@ -415,16 +400,10 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
                   ref={(el) => {
                     mediaRef.current = el;
                   }}
-                  key={activeLink.id}
-                  src={activeLink.embedUrl}
+                  key={selected.id}
+                  src={selected.embedUrl}
                   controls
-                  autoPlay
-                  onLoadedMetadata={(e) => {
-                    (e.currentTarget as HTMLAudioElement).volume = Math.max(
-                      0,
-                      Math.min(1, volume ?? 0.35),
-                    );
-                  }}
+                  preload="none"
                   className="w-full h-8"
                   data-testid="custom-noise-media"
                 />
@@ -438,15 +417,15 @@ export const CustomNoiseWindow: React.FC<CustomNoiseWindowProps> = ({
               </p>
             )}
             <div className="flex items-center justify-between px-2.5 py-1 bg-slate-50/90 dark:bg-[#202228]/90 border-t border-slate-100 dark:border-[#2A2D35] text-[10px] text-slate-500 dark:text-slate-400">
-              <span className="truncate flex-1 pr-2 font-medium">{activeLink.title}</span>
+              <span className="truncate flex-1 pr-2 font-medium">{selected.title}</span>
               <button
                 type="button"
-                onClick={() => openExternal(activeLink.url)}
+                onClick={() => openExternal(selected.url)}
                 className="shrink-0 flex items-center gap-1 hover:text-[#4D7C5D] dark:hover:text-[#78C496] transition-colors cursor-pointer"
-                title="在默认浏览器中打开"
+                title={s.customNoiseOpenBrowser}
               >
                 <ExternalLink className="w-3 h-3" />
-                <span>浏览器打开</span>
+                <span>{s.customNoiseOpenBrowser}</span>
               </button>
             </div>
           </div>

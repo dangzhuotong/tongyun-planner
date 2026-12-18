@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger";
 import type Database from "@tauri-apps/plugin-sql";
 import type {
   CountdownEvent,
@@ -31,7 +32,7 @@ export function getDomainDatabase(): Promise<Database | null> {
     databasePromise = import("@tauri-apps/plugin-sql")
       .then(({ default: DatabaseClass }) => DatabaseClass.load(DB_NAME))
       .catch((error) => {
-        console.warn("Domain database unavailable", error);
+        logger.warn("Domain database unavailable", error);
         return null;
       });
   }

@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger";
 import { useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -29,7 +30,7 @@ if (!isTauri && typeof window !== "undefined" && typeof BroadcastChannel !== "un
       window.dispatchEvent(new CustomEvent("todo-sync-event", { detail: ev.data }));
     });
   } catch (e) {
-    console.warn("BroadcastChannel 初始化失败，dev 环境下跨窗口同步会缺失", e);
+    logger.warn("BroadcastChannel 初始化失败，dev 环境下跨窗口同步会缺失", e);
   }
 }
 
@@ -86,13 +87,13 @@ export function useSync() {
         try {
           await invoke("sync_todo_state", { payload });
         } catch (e) {
-          console.error("同步窗口状态失败", e);
+          logger.error("同步窗口状态失败", e);
         }
       } else if (devChannel) {
         try {
           devChannel.postMessage(payload);
         } catch (e) {
-          console.error("dev 广播失败", e);
+          logger.error("dev 广播失败", e);
         }
       }
     },

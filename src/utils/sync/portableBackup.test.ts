@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { strToU8, zipSync } from "fflate";
+import { storageManager } from "../storage";
 
 const mocks = vi.hoisted(() => ({
   read: vi.fn(),
@@ -58,6 +59,20 @@ it("round-trips journal attachment bytes without retaining the old file path or 
   expect(JSON.parse(localStorage.getItem("tongyun_journal")!)[0].attachments[0].path).toBe(
     "/new/attachment.png",
   );
+});
+
+it("rejects control characters in a task attachment path before reading files", async () => {
+  const task = {
+    id: "t",
+    title: "Example",
+    category: "important-not-urgent",
+    attachments: [{ id: "a", name: "image", path: "attachments/t/a/line\nbreak.png" }],
+  };
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => (key === "aero_todos" ? JSON.stringify([task]) : null),
+  });
+  await expect(exportPortableBackup()).rejects.toThrow("找不到附件");
+  expect(storageManager.downloadFile).not.toHaveBeenCalled();
 });
 
 it("rejects an invalid archive before restoring anything", () => {

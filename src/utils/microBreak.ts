@@ -270,6 +270,24 @@ type NotificationCtor = {
   new (title: string, options?: { body?: string }): unknown;
 };
 
+/** 部分 WebView 即使授权也无法构造通知，失败不能打断计时和结算。 */
+export async function notifyPomodoro(
+  notice: { title: string; body: string },
+  requestPermission = false,
+  API: NotificationCtor | undefined = globalThis.Notification,
+): Promise<void> {
+  try {
+    if (!API) return;
+    let permission = API.permission;
+    if (permission === "default" && requestPermission && API.requestPermission) {
+      permission = await API.requestPermission();
+    }
+    if (permission === "granted") new API(notice.title, { body: notice.body });
+  } catch {
+    // 仍显示应用内的休息浮层或完成提示。
+  }
+}
+
 /** System notification plus an in-app toast. The toast is shown even if notification permission is denied. */
 export function announceMicroBreak(
   notice: { title: string; body: string },
@@ -279,22 +297,5 @@ export function announceMicroBreak(
   } = {},
 ): void {
   options.onToast?.(notice.body);
-  const API =
-    options.NotificationAPI ??
-    (typeof globalThis.Notification === "function"
-      ? (globalThis.Notification as unknown as NotificationCtor)
-      : undefined);
-  if (!API) return;
-  const show = () => {
-    new API(notice.title, { body: notice.body });
-  };
-  if (API.permission === "granted") {
-    show();
-    return;
-  }
-  if (API.permission === "default" && typeof API.requestPermission === "function") {
-    void API.requestPermission().then((result) => {
-      if (result === "granted") show();
-    });
-  }
+  void notifyPomodoro(notice, true, options.NotificationAPI);
 }

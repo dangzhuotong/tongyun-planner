@@ -1,3 +1,4 @@
+import { logger } from "../logger";
 import type { CustomizationConfig } from "../../types";
 import { isSecretConfigKey, sanitizeConfigForSync } from "./types";
 import {
@@ -288,7 +289,7 @@ export async function importDecryptedSecrets(
     secrets = await decryptSecretFields(envelope, passphrase);
   } catch {
     markSyncSecretsDecryptFailed();
-    console.warn("[sync] failed to decrypt synced secrets");
+    logger.warn("[sync] failed to decrypt synced secrets");
     return false;
   }
   clearSyncSecretsDecryptFailed();

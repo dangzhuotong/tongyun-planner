@@ -1,3 +1,4 @@
+import { logger } from "../logger";
 import { invoke } from "@tauri-apps/api/core";
 import { getLocalSyncData, sanitizeConfigForSync } from "./types";
 import { flushPendingStorage } from "../deferredStorage";
@@ -124,7 +125,7 @@ export async function ensureDailySnapshot(now = new Date()): Promise<string | nu
 
     return filePath;
   } catch (err) {
-    console.warn("[localSnapshots] ensureDailySnapshot error:", err);
+    logger.warn("[localSnapshots] ensureDailySnapshot error:", err);
     return null;
   }
 }
@@ -137,7 +138,7 @@ export async function listDailySnapshots(): Promise<DailySnapshotItem[]> {
       kind: "daily",
     });
   } catch (err) {
-    console.warn("[localSnapshots] listDailySnapshots error:", err);
+    logger.warn("[localSnapshots] listDailySnapshots error:", err);
     return [];
   }
 }
@@ -151,7 +152,7 @@ export async function readDailySnapshot(name: string): Promise<string | null> {
       fileName: name,
     });
   } catch (err) {
-    console.warn("[localSnapshots] readDailySnapshot error:", err);
+    logger.warn("[localSnapshots] readDailySnapshot error:", err);
     return null;
   }
 }
@@ -162,7 +163,7 @@ export async function getBackupDir(): Promise<string | null> {
   try {
     return await invoke<string>("local_backup_dir");
   } catch (err) {
-    console.warn("[localSnapshots] getBackupDir error:", err);
+    logger.warn("[localSnapshots] getBackupDir error:", err);
     return null;
   }
 }

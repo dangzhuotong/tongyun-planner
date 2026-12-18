@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import {
   X,
   Check,
@@ -60,34 +60,33 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
   }) => {
     const { t } = useTranslation();
     const tc = t.taskCard;
-    const [notes, setNotes] = useState(task.notes || "");
+    // 立即提交的字段始终读取最新任务。只有尚未提交的输入需要单独保留，空串表示主动清空。
+    const [notesDraft, setNotesDraft] = useState<string | null>(null);
+    const [projectDraft, setProjectDraft] = useState<string | null>(null);
     const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
-    const [tags, setTags] = useState<string[]>(task.tags || []);
     const [tagInput, setTagInput] = useState("");
-    const [editDueDate, setEditDueDate] = useState(task.dueDate || "");
-    const [editDueTime, setEditDueTime] = useState(task.dueTime || "");
-    const [priority, setPriority] = useState<TaskPriority>(task.priority || "medium");
-    const [estimatedPomodoros, setEstimatedPomodoros] = useState<number>(
-      task.estimatedPomodoros || 0,
-    );
+    const tags = task.tags ?? [];
+    const estimatedPomodoros = task.estimatedPomodoros ?? 0;
 
     const pomodoroStats = React.useMemo(
       () => getTaskPomodoroStats(task.id, pomodoroLogs || []),
       [task.id, pomodoroLogs],
     );
-    const [attachments, setAttachments] = useState<Attachment[]>(task.attachments || []);
+    const attachments = task.attachments ?? [];
+    const latestAttachments = useRef(task.attachments);
+    useLayoutEffect(() => {
+      latestAttachments.current = task.attachments;
+    }, [task.attachments]);
     const [uploading, setUploading] = useState(false);
     const [uploadError, setUploadError] = useState<string | null>(null);
     const [previewUrl, setPreviewUrl] = useState<string | null>(null);
     const [imgUrls, setImgUrls] = useState<Record<string, string>>({});
-    const blobUrls = useRef<string[]>([]);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     // Load blob URLs for image attachments
     useEffect(() => {
-      // Revoke previous blob URLs
-      blobUrls.current.forEach((url) => URL.revokeObjectURL(url));
-      blobUrls.current = [];
+      let cancelled = false;
+      const blobUrls: string[] = [];
 
       const load = async () => {
         const map: Record<string, string> = {};
@@ -100,17 +99,22 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
           }
           try {
             const url = await storageManager.getFileUrl(att.path, att.type);
+            if (cancelled) {
+              URL.revokeObjectURL(url);
+              return;
+            }
             map[att.id] = url;
-            blobUrls.current.push(url);
+            blobUrls.push(url);
           } catch {
             /* ignore */
           }
         }
-        setImgUrls(map);
+        if (!cancelled) setImgUrls(map);
       };
       load();
       return () => {
-        blobUrls.current.forEach((url) => URL.revokeObjectURL(url));
+        cancelled = true;
+        blobUrls.forEach((url) => URL.revokeObjectURL(url));
       };
     }, [task.attachments]);
 
@@ -208,7 +212,6 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
                       disabled={estimatedPomodoros <= 0}
                       onClick={() => {
                         const next = Math.max(0, estimatedPomodoros - 1);
-                        setEstimatedPomodoros(next);
                         onEditTask(task.id, { estimatedPomodoros: next || undefined });
                       }}
                       className="w-5 h-5 rounded flex items-center justify-center bg-white dark:bg-[#1C1D21] border border-[#EFEBE4] dark:border-[#383A42] text-xs font-bold hover:bg-slate-100 dark:hover:bg-[#282A30] disabled:opacity-40 cursor-pointer"
@@ -223,7 +226,6 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
                       disabled={estimatedPomodoros >= 12}
                       onClick={() => {
                         const next = estimatedPomodoros + 1;
-                        setEstimatedPomodoros(next);
                         onEditTask(task.id, { estimatedPomodoros: next });
                       }}
                       className="w-5 h-5 rounded flex items-center justify-center bg-white dark:bg-[#1C1D21] border border-[#EFEBE4] dark:border-[#383A42] text-xs font-bold hover:bg-slate-100 dark:hover:bg-[#282A30] disabled:opacity-40 cursor-pointer"
@@ -244,10 +246,12 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
                 </span>
               </div>
               <div className="mb-2">
-                <TaskTagPresets tags={tags} onChange={next => {
-                  setTags(next);
-                  onUpdateTags(task.id, next);
-                }} />
+                <TaskTagPresets
+                  tags={tags}
+                  onChange={(next) => {
+                    onUpdateTags(task.id, next);
+                  }}
+                />
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 {tags.map((tag, i) => (
@@ -260,7 +264,6 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
                       type="button"
                       onClick={() => {
                         const next = tags.filter((_, j) => j !== i);
-                        setTags(next);
                         onUpdateTags(task.id, next);
                       }}
                       className="cursor-pointer hover:text-red-500"
@@ -274,7 +277,6 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
                     e.preventDefault();
                     if (tagInput.trim() && !tags.includes(tagInput.trim())) {
                       const next = [...tags, tagInput.trim()];
-                      setTags(next);
                       onUpdateTags(task.id, next);
                     }
                     setTagInput("");
@@ -316,9 +318,8 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
               <div className="flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 font-medium bg-[#FAF8F5] dark:bg-[#26282E] px-2.5 py-1.5 rounded-lg border border-[#EFEBE4] dark:border-[#33353A]">
                 <span className="font-bold uppercase tracking-wider">{tc.priority}</span>
                 <CustomSelect
-                  value={priority}
+                  value={task.priority ?? "medium"}
                   onChange={(v) => {
-                    setPriority(v as TaskPriority);
                     onEditTask(task.id, { priority: v as TaskPriority });
                   }}
                   options={PRIORITY_LEVELS}
@@ -330,9 +331,8 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
                 <Calendar className="w-3 h-3" />
                 <input
                   type="date"
-                  value={editDueDate}
+                  value={task.dueDate ?? ""}
                   onChange={(e) => {
-                    setEditDueDate(e.target.value);
                     onEditTask(task.id, { dueDate: e.target.value || undefined });
                   }}
                   className="bg-transparent border-none text-[10px] text-slate-700 dark:text-slate-200 font-bold focus:outline-none cursor-pointer w-24"
@@ -340,9 +340,8 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
                 />
                 <input
                   type="time"
-                  value={editDueTime}
+                  value={task.dueTime ?? ""}
                   onChange={(e) => {
-                    setEditDueTime(e.target.value);
                     onEditTask(task.id, { dueTime: e.target.value || undefined });
                   }}
                   className="bg-transparent border-none text-[10px] text-slate-700 dark:text-slate-200 font-bold focus:outline-none cursor-pointer w-16"
@@ -350,13 +349,11 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
                 {/* Natural date parser */}
                 <NLPDateInputDetail
                   onParse={(d, t) => {
-                    if (d) {
-                      setEditDueDate(d);
-                      onEditTask(task.id, { dueDate: d });
-                    }
-                    if (t) {
-                      setEditDueTime(t);
-                      onEditTask(task.id, { dueTime: t });
+                    if (d || t) {
+                      onEditTask(task.id, {
+                        ...(d ? { dueDate: d } : {}),
+                        ...(t ? { dueTime: t } : {}),
+                      });
                     }
                   }}
                 />
@@ -365,14 +362,27 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
               <div className="w-full grid gap-3 text-xs">
                 <label className="flex items-center gap-2">
                   项目
-                  <input key={task.id + (task.project || "")} defaultValue={task.project || ""}
-                    list="planner-project-names" maxLength={80} placeholder="项目名称"
+                  <input
+                    value={projectDraft ?? task.project ?? ""}
+                    list="planner-project-names"
+                    maxLength={80}
+                    placeholder="项目名称"
                     className="border rounded-lg px-2 py-1.5 bg-transparent"
-                    onBlur={(event) => {
-                      const project = event.currentTarget.value.trim();
-                      if (project !== (task.project || "")) onEditTask(task.id, { project: project || undefined });
+                    onChange={({ target }) =>
+                      setProjectDraft(target.value === (task.project ?? "") ? null : target.value)
+                    }
+                    onBlur={() => {
+                      if (projectDraft === null) return;
+                      const project = projectDraft.trim();
+                      if (project !== (task.project ?? "")) {
+                        onEditTask(task.id, { project: project || undefined });
+                      }
+                      setProjectDraft(null);
                     }}
-                    onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") event.currentTarget.blur();
+                    }}
+                  />
                   <datalist id="planner-project-names">
                     {[...new Set(allTasks?.flatMap((item) => item.project ? [item.project] : []) ?? [])].map((name) => <option key={name} value={name} />)}
                   </datalist>
@@ -511,14 +521,20 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
                 {tc.notes}
               </label>
               <textarea
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
+                value={notesDraft ?? task.notes ?? ""}
+                onChange={({ target }) =>
+                  setNotesDraft(target.value === (task.notes ?? "") ? null : target.value)
+                }
                 placeholder={t.listView.notesPlaceholder}
                 className="w-full bg-[#FAF8F5]/60 dark:bg-[#26282E]/60 border border-[#EFEBE4] dark:border-[#33353A] px-3 py-2 rounded-xl text-xs text-slate-800 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-[#4D7C5D] transition-all resize-none h-20 custom-scrollbar font-medium"
               />
               <div className="flex justify-end mt-2">
                 <button
-                  onClick={() => onSaveNotes(task.id, notes)}
+                  onClick={() => {
+                    if (notesDraft === null) return;
+                    if (notesDraft !== (task.notes ?? "")) onSaveNotes(task.id, notesDraft);
+                    setNotesDraft(null);
+                  }}
                   className="text-[10px] text-white bg-[#4D7C5D] hover:bg-[#3F684C] px-4 py-1.5 rounded-lg transition-colors font-bold cursor-pointer"
                 >
                   {t.listView.saveNotes}
@@ -630,7 +646,6 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
                         <button
                           onClick={() => {
                             const next = attachments.filter((a) => a.id !== att.id);
-                            setAttachments(next);
                             onEditTask(task.id, { attachments: next });
                           }}
                           className="p-1 rounded hover:bg-red-100 dark:hover:bg-red-950/40 text-slate-400 hover:text-red-500 transition-colors cursor-pointer"
@@ -682,17 +697,8 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
                         size: file.size,
                         createdAt: new Date().toISOString(),
                       };
-                      const next = [...attachments, att];
-                      setAttachments(next);
-                      onEditTask(task.id, { attachments: next });
-                      if (att.type.startsWith("image/")) {
-                        try {
-                          const url = await storageManager.getFileUrl(att.path, att.type);
-                          setImgUrls((prev) => ({ ...prev, [att.id]: url }));
-                        } catch {
-                          /* ignore */
-                        }
-                      }
+                      // 上传期间其他窗口可能增删了附件，避免写回选择文件时的旧列表。
+                      onEditTask(task.id, { attachments: [...(latestAttachments.current ?? []), att] });
                     } catch (err: any) {
                       // Tauri invoke errors are plain strings, not Error objects
                       const msg =
