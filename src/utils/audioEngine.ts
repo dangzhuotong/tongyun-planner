@@ -1,3 +1,4 @@
+import { logger } from "./logger";
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private source: AudioBufferSourceNode | null = null;
@@ -116,7 +117,7 @@ export class AudioEngine {
       try {
         await this.ctx.resume();
       } catch (e) {
-        console.warn("Failed to resume AudioContext", e);
+        logger.warn("Failed to resume AudioContext", e);
       }
     }
     return this.ctx;
@@ -134,7 +135,7 @@ export class AudioEngine {
       this.ctx = new AudioCtx();
     }
     if (this.ctx.state === "suspended") {
-      this.ctx.resume().catch((e) => console.warn("Failed to resume AudioContext", e));
+      this.ctx.resume().catch((e) => logger.warn("Failed to resume AudioContext", e));
     }
     return this.ctx;
   }
@@ -587,12 +588,21 @@ export class AudioEngine {
 
       this.source.start();
     } catch (e) {
-      console.error("启动白噪音发生器失败:", e);
+      logger.error("启动白噪音发生器失败:", e);
     }
   }
 
+  /** 试听期间可能已经改播另一首、切换到外部音源或手动停止。 */
+  public schedulePreviewEnd(stop: () => void): void {
+    const epoch = this.playbackEpoch;
+    setTimeout(() => {
+      if (epoch === this.playbackEpoch) stop();
+    }, 2000);
+  }
+
   public setVolume(volume: number): void {
-    if (this.gain && this.ctx) {
+    if (this.gain && this.ctx && !this.fadeTimeoutId) {
+      this.gain.gain.cancelScheduledValues(this.ctx.currentTime);
       this.gain.gain.setValueAtTime(volume, this.ctx.currentTime);
     }
   }
@@ -845,7 +855,7 @@ export class AudioEngine {
         osc.stop(now + 0.45);
       }
     } catch (e) {
-      console.warn("无法播放提示音:", e);
+      logger.warn("无法播放提示音:", e);
     }
   }
 
@@ -1066,7 +1076,7 @@ export class AudioEngine {
         harm.stop(note.time + note.dur * 0.6 + 0.05);
       }
     } catch (e) {
-      console.warn("无法播放微休息提示音:", e);
+      logger.warn("无法播放微休息提示音:", e);
     }
   }
 
@@ -1101,7 +1111,7 @@ export class AudioEngine {
       osc.start(now);
       osc.stop(now + 0.38);
     } catch (e) {
-      console.warn("无法播放微休息结束提示音:", e);
+      logger.warn("无法播放微休息结束提示音:", e);
     }
   }
 

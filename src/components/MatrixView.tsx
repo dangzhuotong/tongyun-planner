@@ -208,7 +208,7 @@ export const MatrixView: React.FC<MatrixViewProps> = React.memo(
       });
 
       return grouped;
-    }, [debouncedQuery, tasks]);
+    }, [debouncedQuery, tasks, showEveningOnly]);
 
     // Total tasks count for ratio calculation
     const totalMatchingTasks = useMemo(() => {
@@ -245,7 +245,8 @@ export const MatrixView: React.FC<MatrixViewProps> = React.memo(
           {/* Right: Guide & AI Inbox */}
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setShowEveningOnly(!showEveningOnly)}
+              aria-pressed={showEveningOnly}
+              onClick={() => setShowEveningOnly((only) => !only)}
               className={`flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
                 showEveningOnly
                   ? "bg-[#8D82C4]/20 text-[#5C528B] dark:text-[#C5BCF0] border-[#8D82C4]/50 shadow-2xs"

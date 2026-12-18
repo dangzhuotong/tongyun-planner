@@ -713,16 +713,15 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   type="button"
                   onClick={() => {
                     // 试听也走上下文起停，内置播放状态才能跃迁并让外部音源停下。
-                    stopNoise("auto");
-                    startNoise(def.id, 0.3);
-                    setTimeout(() => stopNoise("auto"), 2000);
+                    startNoise(def.id, 0.3, { preview: true });
+                    audioEngine.schedulePreviewEnd(() => stopNoise("auto"));
                   }}
                   className="flex-shrink-0 w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-[#4D7C5D]/15 dark:hover:bg-[#4D7C5D]/30 flex items-center justify-center cursor-pointer transition-colors text-slate-600 dark:text-slate-300"
                   title={`试听 ${(sb as any)[def.labelKey]}`}
                 >
                   <span className="text-[9px]">▶</span>
                 </button>
-                <label className="relative flex items-center gap-1.5 flex-grow cursor-pointer select-none">
+                <label className="relative flex items-center gap-1.5 flex-grow cursor-pointer select-none rounded focus-within:ring-1 focus-within:ring-[#4D7C5D]">
                   <input
                     type="checkbox"
                     checked={checked}
@@ -733,7 +732,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                       setVisibleNoises(next);
                       setVisibleNoisesState(next);
                     }}
-                    className="sr-only"
+                    onMouseDown={(event) => event.preventDefault()}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                   />
                   <span
                     className={`w-2 h-2 rounded-full flex-shrink-0 ${checked ? "bg-[#4D7C5D]" : "bg-slate-200 dark:bg-slate-700"}`}

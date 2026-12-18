@@ -1,3 +1,4 @@
+import { logger } from "./logger";
 import type { CustomizationConfig, Task } from "../types";
 import { DEFAULT_AI_CLASSIFY_PROMPT } from "../constants";
 import { getLocalDateString } from "./date";
@@ -199,6 +200,24 @@ export async function testAIConnection(config: CustomizationConfig): Promise<str
   return result.trim();
 }
 
+// 先匹配带否定词的长标签，避免把「不重要不紧急」当成「重要不紧急」。
+function parseTaskCategory(raw: unknown): Task["category"] | null {
+  if (typeof raw !== "string") return null;
+  const text = raw.toLowerCase().replace(/[\s`'"[\]#*.，,、且又但而也]/g, "");
+  if (text.includes("不重要不紧急") || text.includes("不紧急不重要"))
+    return "not-urgent-not-important";
+  if (text.includes("紧急不重要") || text.includes("不重要紧急")) return "urgent-not-important";
+  if (text.includes("重要不紧急") || text.includes("不紧急重要")) return "important-not-urgent";
+  if (text.includes("重要紧急") || text.includes("紧急重要")) return "urgent-important";
+  const categories: Task["category"][] = [
+    "not-urgent-not-important",
+    "important-not-urgent",
+    "urgent-not-important",
+    "urgent-important",
+  ];
+  return categories.find((category) => text.includes(category)) ?? null;
+}
+
 /**
  * 1. AI 智能划分子视图分类 (Eisenhower Category Selection)
  */
@@ -212,39 +231,9 @@ export async function classifyCategory(
 
   try {
     const result = await callAI(config, systemPrompt, userPrompt);
-    // 清洗结果：转小写，去除引号、括号、多余标点
-    const cleaned = result
-      .trim()
-      .toLowerCase()
-      .replace(/[`'"'[\]#*.]/g, "");
-
-    // 映射中文分类到英文标识符
-    const chineseMapping: Record<string, Task["category"]> = {
-      重要且紧急: "urgent-important",
-      重要紧急: "urgent-important",
-      重要不紧急: "important-not-urgent",
-      紧急不重要: "urgent-not-important",
-      不重要不紧急: "not-urgent-not-important",
-      不重要且不紧急: "not-urgent-not-important",
-    };
-
-    for (const [zh, en] of Object.entries(chineseMapping)) {
-      if (cleaned.includes(zh)) {
-        return en;
-      }
-    }
-
-    // 解决包含关系冲突并匹配（先检查最长匹配项，避免 urgent-not-important 被 incorrectly 包含）
-    const matched = [
-      "not-urgent-not-important",
-      "important-not-urgent",
-      "urgent-not-important",
-      "urgent-important",
-    ].find((c) => cleaned === c || cleaned.includes(c));
-
-    return (matched as Task["category"]) || null;
+    return parseTaskCategory(result);
   } catch (e) {
-    console.error("AI 自动分类失败:", e);
+    logger.error("AI 自动分类失败:", e);
     return null;
   }
 }
@@ -542,46 +531,20 @@ export async function extractTasksFromNote(
     const parsed = JSON.parse(cleaned);
     if (Array.isArray(parsed)) {
       return parsed.map((item: any) => {
-        let cat = (item.category || "").trim().toLowerCase();
-
-        // 映射中文分类到英文标识符
-        const chineseMapping: Record<string, Task["category"]> = {
-          重要且紧急: "urgent-important",
-          重要紧急: "urgent-important",
-          重要不紧急: "important-not-urgent",
-          紧急不重要: "urgent-not-important",
-          不重要不紧急: "not-urgent-not-important",
-          不重要且不紧急: "not-urgent-not-important",
-        };
-
-        for (const [zh, en] of Object.entries(chineseMapping)) {
-          if (cat.includes(zh)) {
-            cat = en;
-            break;
-          }
-        }
-
-        // 解决包含关系冲突并格式化
-        const matched = [
-          "not-urgent-not-important",
-          "important-not-urgent",
-          "urgent-not-important",
-          "urgent-important",
-        ].find((c) => cat === c || cat.includes(c));
-
         return {
           title: item.title || "无题待办",
           description: item.description || "",
           notes: item.notes || "",
           dueDate: item.dueDate || today,
           dueTime: item.dueTime || undefined,
-          category: (matched as Task["category"]) || "urgent-important",
+          category: parseTaskCategory(item.category) ?? "urgent-important",
         };
       });
     }
     return [];
   } catch (e) {
-    console.error("AI 提取任务 JSON 解析失败. 原始返回:", rawResult, "清洗后:", cleaned, e);
+    // 解析异常的信息可能包含原文片段。仅记录长度，避免把用户笔记写入诊断文件。
+    logger.error("AI 提取任务 JSON 解析失败，响应字符数", cleaned.length);
     throw new Error("JSON_PARSE_FAILED", { cause: e });
   }
 }

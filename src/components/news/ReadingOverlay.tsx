@@ -144,12 +144,17 @@ export const ReadingOverlay: React.FC<ReadingOverlayProps> = ({
   const fontCls = readerFontFamily === "serif" ? "font-serif" : "font-sans";
   const colCls = readerColumns === "double" ? "lg:columns-2 lg:gap-8" : "";
 
-  // 抓取并解析网页长文正文
+  // 同一篇文章的摘要可能被 RSS 更新为全文，不让旧请求覆盖新内容。
+  const isTeaser = isTeaserArticle(article);
+  const requestId = useRef<symbol | null>(null);
   const loadFullText = useCallback(async (link: string) => {
+    const id = Symbol();
+    requestId.current = id;
     setIsExtracting(true);
     setExtractError(null);
     try {
       const extracted = await fetchFullArticle(link);
+      if (id !== requestId.current) return;
       if (extracted && stripHtml(extracted).length >= 150) {
         setFullContent(extracted);
         setViewMode("full");
@@ -157,25 +162,27 @@ export const ReadingOverlay: React.FC<ReadingOverlayProps> = ({
         setExtractError("源网页未能解析出长文正文");
       }
     } catch (e: any) {
-      setExtractError(e?.message || "提取正文失败");
+      if (id === requestId.current) setExtractError(e?.message || "提取正文失败");
     } finally {
-      setIsExtracting(false);
+      if (id === requestId.current) setIsExtracting(false);
     }
   }, []);
 
   // 切换文章时自动初始化并针对导读源尝试抓取
   useEffect(() => {
-    let cancelled = false;
-    const isTeaser = isTeaserArticle(article);
-    if (isTeaser && article.link) {
-      void Promise.resolve().then(() => {
-        if (!cancelled) return loadFullText(article.link);
-      });
-    }
+    const id = Symbol();
+    requestId.current = id;
+    void Promise.resolve().then(() => {
+      if (id !== requestId.current) return;
+      setFullContent(null);
+      setExtractError(null);
+      setIsExtracting(false);
+      if (isTeaser && article.link) return loadFullText(article.link);
+    });
     return () => {
-      cancelled = true;
+      requestId.current = null;
     };
-  }, [article.link, article.title, loadFullText]);
+  }, [article.link, isTeaser, loadFullText]);
 
   // 键盘快捷键（Escape 关闭）
   useEffect(() => {
@@ -197,7 +204,6 @@ export const ReadingOverlay: React.FC<ReadingOverlayProps> = ({
     };
   }, []);
 
-  const isTeaser = isTeaserArticle(article);
   const hasExtractedFull = Boolean(fullContent && fullContent.trim().length > 0);
 
   // 计算当前呈现的正文 HTML

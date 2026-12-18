@@ -1,3 +1,4 @@
+import { logger } from "../logger";
 import type { SyncProvider, SyncBackendType, SyncCategory, SyncConflict } from "./types";
 import {
   getLocalSyncData,
@@ -467,7 +468,7 @@ export class SyncEngine {
       ]);
       clearTimeout(timer!);
     } catch (e) {
-      console.warn("[sync] flush encountered error:", e);
+      logger.warn("[sync] flush encountered error:", e);
     }
   }
 

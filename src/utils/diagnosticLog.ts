@@ -1,3 +1,4 @@
+import { logger, redactLogText } from "./logger";
 import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
@@ -6,7 +7,7 @@ const isTauri =
   (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
 
 export function formatDiagnosticMessage(message: string): string {
-  return message.replace(/\s+/g, " ").trim().slice(0, 2_000);
+  return redactLogText(message).replace(/\s+/g, " ").trim().slice(0, 2_000);
 }
 
 const pending: string[] = [];
@@ -39,7 +40,7 @@ export async function flushDiagnosticLog(): Promise<void> {
   try {
     await invoke("append_diagnostic_log", { line: batch });
   } catch (error) {
-    console.warn("[diagnostic] append failed", error);
+    logger.warn("[diagnostic] append failed", error);
   }
 }
 
@@ -54,10 +55,13 @@ export function installDiagnosticLog() {
     const reason = event.reason instanceof Error ? event.reason.message : String(event.reason);
     recordDiagnostic(`unhandledrejection ${reason}`);
   });
-  const original = console.error;
-  console.error = (...args: unknown[]) => {
+  const output = globalThis.console;
+  const original = output.error.bind(output);
+  output.error = (...args: unknown[]) => {
     original(...args);
-    recordDiagnostic(args.map((item) => (item instanceof Error ? item.stack || item.message : String(item))).join(" "));
+    recordDiagnostic(
+      args.map((item) => (item instanceof Error ? item.stack || item.message : String(item))).join(" "),
+    );
   };
 }
 

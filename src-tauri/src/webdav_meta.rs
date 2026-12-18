@@ -473,7 +473,7 @@ mod tests {
         let json = serde_json::to_string(&meta).expect("serialize meta");
         assert!(json.contains("\"lastModified\":"));
         let de_meta: WebDavMeta = serde_json::from_str(&json).expect("deserialize meta");
-        assert_eq!(de_meta.exists, true);
+        assert!(de_meta.exists);
         assert_eq!(de_meta.etag.as_deref(), Some("\"etag-123\""));
 
         let file = WebDavFile {
@@ -707,7 +707,7 @@ mod tests {
     fn test_webdav_meta_and_file_edge_cases() {
         let json_minimal = r#"{"exists":false}"#;
         let meta: WebDavMeta = serde_json::from_str(json_minimal).expect("deserialize minimal");
-        assert_eq!(meta.exists, false);
+        assert!(!meta.exists);
         assert_eq!(meta.etag, None);
         assert_eq!(meta.last_modified, None);
 

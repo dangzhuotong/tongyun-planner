@@ -75,6 +75,35 @@ describe("stopNoise fade race", () => {
     return new AudioEngine();
   }
 
+  it("moving the volume slider to zero cancels a pending fade-in", () => {
+    const engine = install();
+    engine.startNoise("brown", 0.35);
+    engine.setVolume(0);
+    const gain = (engine as unknown as { gain: FakeNode }).gain.gain;
+    expect(gain.events.slice(-2)).toEqual(["cancel", "set"]);
+    expect(gain.value).toBe(0);
+  });
+
+  it("a preview cannot stop a later preview or regular playback", () => {
+    vi.useFakeTimers();
+    const engine = install();
+    const stop = vi.fn();
+    engine.startNoise("brown", 0.3);
+    engine.schedulePreviewEnd(stop);
+    vi.advanceTimersByTime(1000);
+    engine.startNoise("pink", 0.3);
+    engine.schedulePreviewEnd(stop);
+    vi.advanceTimersByTime(1000);
+    expect(stop).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    expect(stop).toHaveBeenCalledOnce();
+    engine.startNoise("brown", 0.3);
+    engine.schedulePreviewEnd(stop);
+    engine.startNoise("white", 0.35);
+    vi.advanceTimersByTime(2000);
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
   it("cancels the fade-in ramp before fading out", () => {
     const engine = install();
     engine.startNoise("brown", 0.4);

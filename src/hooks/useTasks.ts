@@ -1,9 +1,12 @@
+import { logger } from "../utils/logger";
 import { useState, useCallback } from "react";
-import type { Task, SubTask } from "../types";
+import type { Task } from "../types";
+import { applySubtaskEdit, type SubtaskEdit } from "../utils/subtaskSync";
 import { useSync } from "./useSync";
 import { createId } from "../utils/id";
 import { getLocalDateString } from "../utils/date";
-import { applyDueAnchor, withMonthlyAnchor } from "../utils/nextDueDate";
+import { applyTaskEdit, encodeTaskEdit, makeTaskEdit } from "../utils/taskEdit";
+import { withMonthlyAnchor } from "../utils/nextDueDate";
 import { scheduleStorageWrite } from "../utils/deferredStorage";
 import { taskRepository } from "../data/repositories";
 import { syncEngine } from "../utils/sync/engine";
@@ -64,7 +67,7 @@ export function useTasks() {
       taskRepository.syncActive(updatedTasks);
       syncEngine.markDirty("tasks");
     } catch (e) {
-      console.error("保存任务失败", e);
+      logger.error("保存任务失败", e);
     }
   }, []);
 
@@ -75,7 +78,7 @@ export function useTasks() {
       taskRepository.syncCompleted(updatedCompleted);
       syncEngine.markDirty("completedTasks");
     } catch (e) {
-      console.error("保存已完成任务失败", e);
+      logger.error("保存已完成任务失败", e);
     }
   }, []);
 
@@ -91,7 +94,7 @@ export function useTasks() {
           syncEngine.markDirty("tasks", "completedTasks");
         }
       } catch (e) {
-        console.error("批量保存失败", e);
+        logger.error("批量保存失败", e);
       }
     },
     [],
@@ -286,88 +289,47 @@ export function useTasks() {
     setDetailTaskId(null);
   }, []);
 
+  const editSubtask = useCallback(
+    (taskId: string, edit: SubtaskEdit) => {
+      const active = tasks.some((task) => task.id === taskId);
+      if (!active && !completedTasks.some((task) => task.id === taskId)) return;
+      const setList = active ? setTasks : setCompletedTasks;
+      const saveList = active ? saveTasks : saveCompleted;
+      setList((prev) => {
+        const next = applySubtaskEdit(prev, taskId, edit);
+        if (next !== prev) void saveList(next);
+        return next;
+      });
+      void syncState(taskId, "subtask_edit", JSON.stringify(edit));
+    },
+    [tasks, completedTasks, saveTasks, saveCompleted, syncState],
+  );
+
   const handleToggleSubtask = useCallback(
     (taskId: string, subtaskId: string) => {
-      let matchedInActive = false;
-      setTasks((prev) => {
-        const task = prev.find((t) => t.id === taskId);
-        if (!task) return prev;
-        matchedInActive = true;
-        const subtasks = (task.subtasks || []).map((s) =>
-          s.id === subtaskId ? { ...s, completed: !s.completed } : s,
-        );
-        const nextTask = { ...task, subtasks };
-        const updated = prev.map((t) => (t.id === taskId ? nextTask : t));
-        saveTasks(updated);
-        queueMicrotask(() =>
-          syncState(
-            taskId,
-            "update",
-            nextTask.title,
-            nextTask.description,
-            nextTask.category,
-            nextTask.notes,
-            nextTask.dueDate,
-            nextTask.dueTime,
-          ),
-        );
-        return updated;
+      const task =
+        tasks.find((t) => t.id === taskId) ?? completedTasks.find((t) => t.id === taskId);
+      const subtask = task?.subtasks?.find((s) => s.id === subtaskId);
+      if (!subtask) return;
+      editSubtask(taskId, {
+        type: "check",
+        id: subtaskId,
+        completed: !subtask.completed,
+        updatedAt: Date.now(),
       });
-      if (!matchedInActive) {
-        setCompletedTasks((prev) => {
-          const task = prev.find((t) => t.id === taskId);
-          if (!task) return prev;
-          const subtasks = (task.subtasks || []).map((s) =>
-            s.id === subtaskId ? { ...s, completed: !s.completed } : s,
-          );
-          const nextTask = { ...task, subtasks };
-          const updated = prev.map((t) => (t.id === taskId ? nextTask : t));
-          saveCompleted(updated);
-          return updated;
-        });
-      }
     },
-    [saveTasks, saveCompleted, syncState],
+    [tasks, completedTasks, editSubtask],
   );
 
   const handleAddSubtask = useCallback(
     (taskId: string, title: string) => {
-      let matchedInActive = false;
-      setTasks((prev) => {
-        const task = prev.find((t) => t.id === taskId);
-        if (!task) return prev;
-        matchedInActive = true;
-        const newSub: SubTask = { id: createId("subtask"), title, completed: false };
-        const nextTask = { ...task, subtasks: [...(task.subtasks || []), newSub] };
-        const updated = prev.map((t) => (t.id === taskId ? nextTask : t));
-        saveTasks(updated);
-        queueMicrotask(() =>
-          syncState(
-            taskId,
-            "update",
-            nextTask.title,
-            nextTask.description,
-            nextTask.category,
-            nextTask.notes,
-            nextTask.dueDate,
-            nextTask.dueTime,
-          ),
-        );
-        return updated;
+      editSubtask(taskId, {
+        type: "add",
+        subtask: { id: createId("subtask"), title, completed: false },
+        updatedAt: Date.now(),
       });
-      if (!matchedInActive) {
-        setCompletedTasks((prev) => {
-          const task = prev.find((t) => t.id === taskId);
-          if (!task) return prev;
-          const newSub: SubTask = { id: createId("subtask"), title, completed: false };
-          const nextTask = { ...task, subtasks: [...(task.subtasks || []), newSub] };
-          const updated = prev.map((t) => (t.id === taskId ? nextTask : t));
-          saveCompleted(updated);
-          return updated;
-        });
-      }
     },
-    [saveTasks, saveCompleted, syncState],
+    [editSubtask],
   );
 
   const handleSnooze = useCallback(
@@ -436,66 +398,32 @@ export function useTasks() {
         return updated;
       });
 
-      if (newTask.project) {
-        syncState(taskId, "add_with_planning", JSON.stringify(newTask));
-      } else {
-        syncState(
-          newTask.id,
-          "add",
-          newTask.title,
-          newTask.description || "",
-          newTask.category,
-          newTask.notes || "",
-          newTask.dueDate,
-          newTask.dueTime,
-        );
-
-      }
+      // 即使没有项目，也要保留重复规则、标签、日记关联等字段。
+      void syncState(taskId, "add_with_planning", JSON.stringify(newTask));
       return { taskId, newTask };
     },
     [saveTasks, syncState],
   );
 
   const handleEditTask = useCallback(
-    (id: string, updates: Partial<Task>) => {
-      let matchedInActive = false;
-      setTasks((prev) => {
-        const task = prev.find((t) => t.id === id);
+    (id: string, updates: Partial<Task>, expected?: Task) => {
+      // 在实际提交时检查 AI 分类依据，不能依赖网络请求发出时的任务数组。
+      let published = false;
+      const edit = (prev: Task[], save: typeof saveTasks) => {
+        const task = prev.find((item) => item.id === id);
         if (!task) return prev;
-        matchedInActive = true;
-        const anchored = applyDueAnchor(task, updates);
-        const nextTask = { ...anchored, ...updates, updatedAt: Date.now() };
-        queueMicrotask(() => {
-          syncState(
-            id,
-            "update",
-            nextTask.title,
-            nextTask.description,
-            nextTask.category,
-            nextTask.notes,
-            nextTask.dueDate,
-            nextTask.dueTime,
-          );
-          const planning: { project?: string | null; reminderOffsets?: number[] | null } = {};
-          if ("project" in updates) planning.project = nextTask.project ?? null;
-          if ("reminderOffsets" in updates) planning.reminderOffsets = nextTask.reminderOffsets ?? null;
-          if (Object.keys(planning).length) syncState(id, "task_planning", JSON.stringify(planning));
-        });
-        const updated = prev.map((t) => (t.id === id ? nextTask : t));
-        saveTasks(updated);
-        return updated;
-      });
-      if (!matchedInActive) {
-        setCompletedTasks((prev) => {
-          const task = prev.find((t) => t.id === id);
-          if (!task) return prev;
-          const anchored = applyDueAnchor(task, updates);
-          const nextTask = { ...anchored, ...updates, updatedAt: Date.now() };
-          const updated = prev.map((t) => (t.id === id ? nextTask : t));
-          saveCompleted(updated);
-          return updated;
-        });
-      }
+        const change = makeTaskEdit(task, updates, expected);
+        if (!change) return prev;
+        const next = applyTaskEdit(prev, id, change);
+        if (!published) {
+          published = true;
+          void save(next);
+          queueMicrotask(() => void syncState(id, "task_edit", encodeTaskEdit(change)));
+        }
+        return next;
+      };
+      setTasks((prev) => edit(prev, saveTasks));
+      if (!expected) setCompletedTasks((prev) => edit(prev, saveCompleted));
     },
     [saveTasks, saveCompleted, syncState],
   );
@@ -527,7 +455,7 @@ export function useTasks() {
           syncEngine.markDirty("tasks", "completedTasks");
         }
       } catch (e) {
-        console.error("整包替换任务失败", e);
+        logger.error("整包替换任务失败", e);
       }
     },
     [],

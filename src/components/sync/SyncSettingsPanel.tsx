@@ -1,3 +1,4 @@
+import { logger } from "../../utils/logger";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
   Cloud,
@@ -117,7 +118,7 @@ export function SyncSettingsPanel({ config, onChange, triggerToast }: SyncSettin
       setBackupDir(dir);
       setDailySnapshots(list);
     } catch (err) {
-      console.warn("[SyncSettingsPanel] Failed to load daily snapshots:", err);
+      logger.warn("[SyncSettingsPanel] Failed to load daily snapshots:", err);
     }
   }, [isTauri]);
 
@@ -183,7 +184,7 @@ export function SyncSettingsPanel({ config, onChange, triggerToast }: SyncSettin
       syncEngine.markDirty();
       triggerToast("已恢复 ✅", "success");
     } catch (err) {
-      console.warn("[SyncSettingsPanel] Restore snapshot failed:", err);
+      logger.warn("[SyncSettingsPanel] Restore snapshot failed:", err);
       triggerToast("恢复失败，快照解析异常", "error");
     }
   };

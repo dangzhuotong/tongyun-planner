@@ -1,3 +1,4 @@
+import { logger } from "../utils/logger";
 import { useEffect, useRef } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { safeJsonParse } from "../utils/json";
@@ -36,7 +37,7 @@ export function useStoreInit(
     if (initStartedRef.current) return;
     initStartedRef.current = true;
 
-    const initPromise = storage.init().catch((e) => console.error("SQLite 初始化失败", e));
+    const initPromise = storage.init().catch((e) => logger.error("SQLite 初始化失败", e));
 
     let label = "main";
     try {
@@ -166,7 +167,7 @@ export function useStoreInit(
         setIsHydrated(true);
       } catch (e) {
         // 读取失败不能当成首次启动，也不能开放自动同步/Agent 写入。
-        console.warn("数据加载失败", e);
+        logger.warn("数据加载失败", e);
       }
     };
     initStore();

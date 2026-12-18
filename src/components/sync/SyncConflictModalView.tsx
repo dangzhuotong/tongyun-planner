@@ -1,23 +1,15 @@
+import { logger } from "../../utils/logger";
 import React, { useState } from "react";
 import { AlertTriangle, AlertCircle, Loader2 } from "lucide-react";
-import type { SyncConflict, SyncCategory } from "../../utils/sync/types";
+import type { SyncConflict } from "../../utils/sync/types";
 import { useTranslation } from "../../i18n/LanguageContext";
+import { CATEGORY_NAMES } from "./syncCategoryNames";
 
 interface SyncConflictModalProps {
   conflicts: SyncConflict[];
   onResolve: (choice: "local" | "remote") => Promise<void>;
   onClose: () => void;
 }
-
-export const CATEGORY_NAMES: Record<SyncCategory, string> = {
-  tasks: "待办",
-  completedTasks: "已完成",
-  stickyNotes: "便签",
-  pomodoroLogs: "专注记录",
-  countdowns: "倒数日",
-  journal: "日记",
-  config: "设置",
-};
 
 export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
   conflicts,
@@ -36,7 +28,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({
       await onResolve(choice);
       onClose();
     } catch (err: any) {
-      console.error("[SyncConflictModal] resolve failed:", err);
+      logger.error("[SyncConflictModal] resolve failed:", err);
       setError(err?.message || String(err));
       setResolving(null);
     }
