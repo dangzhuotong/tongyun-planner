@@ -8,6 +8,8 @@
 
 A local-first desktop journal for planning, writing, focusing, and looking back.
 
+**Local-first · No account · Your data stays on your computer by default**
+
 [简体中文](README.md) · **English**
 
 [Download](https://github.com/dangzhuotong/tongyun-planner/releases/latest) · [Features](docs/FEATURES.md) · [Report an issue](https://github.com/dangzhuotong/tongyun-planner/issues)
@@ -30,7 +32,7 @@ TongYun Planner brings that routine into one app. Install it and use the core fe
 
 ### Plan · Know your next step
 
-Sort priorities in an Eisenhower matrix, then arrange tasks in a list or calendar. Subtasks, tags, recurring schedules, and due reminders help turn intentions into manageable steps.
+Sort priorities in an Eisenhower matrix, then arrange tasks in a list or calendar. The matrix and list open on “Today’s work” (tasks due today, overdue, or undated); switch to “Due today” or “All dates” when you need to, and combine the date range with the Work / Life / Learning quick tags. Subtasks, tags, recurring schedules, and due reminders help turn intentions into manageable steps.
 
 ### Write · Catch the moment
 
@@ -65,15 +67,35 @@ Also included: sticky notes, countdowns, news and RSS reading, bookmarks, themes
 
 API keys are excluded from sync by default and omitted from export snapshots. If you explicitly enable secret sync and set a passphrase, keys are encrypted before upload to your WebDAV. See the [feature list](docs/FEATURES.md) and [security notes](SECURITY.md) for storage and sync boundaries.
 
+## Built-in plugin host and local AI / MCP access
+
+### Plugins: switch them on or off without losing data
+
+Plugins ship inside the app. Turn each one on or off under **Settings → Plugins**; there is no way to import a zip or a script from outside. The public build currently includes one plugin, 朝花夕拾 (trending lists, RSS, and read-later), enabled by default. Turn it off and its sidebar entry is hidden, while your saved items stay on this computer.
+
+A plugin declares which local keys it may read or write, and whether it may save items as tasks or into your journal. If it needs to read from another program on your computer, it can only declare read-only GET prefixes on `127.0.0.1` or `localhost`. The desktop app requests only those prefixes: it does not follow redirects, does not use a proxy, and does not accept arbitrary URLs. Any session token for this stays in the app’s local data folder and is cleared when the plugin is disabled. The public installers include no extra plugin that uses this.
+
+One caveat: plugins run in the same process as the app. These limits apply to the interfaces the host hands to a plugin; they are not a security sandbox.
+
+### AI assistant access: off by default, granted per client
+
+The desktop app has a local interface that listens only on `127.0.0.1`, and it is off by default. Under **Settings → Agent**, create a grant for a client and choose what it may do: look up tasks, notes, and journal entries, or create them one at a time. The same interface can be connected to MCP-capable AI clients through the MCP script in this repository; the tool list shows only the operations that token is allowed to run.
+
+Deleting, bulk edits, reading settings, and accessing attachments are not available. Each call is written to an operation log on this computer, without the token or the content, and you can revoke a grant from Settings at any time. The app must be running for the interface to work. See [Local Agent API and MCP](docs/AGENT_API.md) for details.
+
 ## Get started
 
 Choose an installer from [GitHub Releases](https://github.com/dangzhuotong/tongyun-planner/releases/latest):
 
+Current version: v1.2.8.
+
 | Platform | Package |
 |:---|:---|
-| Windows | `.exe` installer or `.msi` |
-| macOS | Universal `.dmg` for Apple Silicon and Intel |
-| Linux | `.AppImage` or `.deb` |
+| Windows | [TongyunPlanner_1.2.8_x64-setup.exe](https://github.com/dangzhuotong/tongyun-planner/releases/download/v1.2.8/TongyunPlanner_1.2.8_x64-setup.exe) (recommended) or [TongyunPlanner_1.2.8_x64_en-US.msi](https://github.com/dangzhuotong/tongyun-planner/releases/download/v1.2.8/TongyunPlanner_1.2.8_x64_en-US.msi) |
+| macOS | [TongyunPlanner_1.2.8_universal.dmg](https://github.com/dangzhuotong/tongyun-planner/releases/download/v1.2.8/TongyunPlanner_1.2.8_universal.dmg) for Apple Silicon and Intel |
+| Linux | [TongyunPlanner_1.2.8_amd64.AppImage](https://github.com/dangzhuotong/tongyun-planner/releases/download/v1.2.8/TongyunPlanner_1.2.8_amd64.AppImage) or [TongyunPlanner_1.2.8_amd64.deb](https://github.com/dangzhuotong/tongyun-planner/releases/download/v1.2.8/TongyunPlanner_1.2.8_amd64.deb) |
+
+For later versions, see the [latest release](https://github.com/dangzhuotong/tongyun-planner/releases/latest).
 
 Open **Settings → System & Language** to select English or Chinese and check for updates.
 
