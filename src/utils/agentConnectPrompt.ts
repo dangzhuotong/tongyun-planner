@@ -1,4 +1,5 @@
-const MCP_SCRIPT = "/Users/d/code/tongyun-work/repos/tongyun-planner/scripts/planner-mcp-stdio.mjs";
+// 通用占位：用户需替换为自己本机 tongyun-planner 仓库的绝对路径，避免写入任何个人机器路径。
+const MCP_SCRIPT = "<path-to-tongyun-planner>/scripts/planner-mcp-stdio.mjs";
 
 /** 交给外部 Agent 的接入说明。令牌只在刚创建、页面上还能看到时写入。 */
 export function buildAgentConnectPrompt(token: string, english = false): string {
@@ -25,6 +26,7 @@ export function buildAgentConnectPrompt(token: string, english = false): string 
         null,
         2,
       ),
+      "Replace <path-to-tongyun-planner> with the absolute path of your local tongyun-planner repository (the folder that contains scripts/planner-mcp-stdio.mjs).",
     ].join("\n");
   }
   return [
@@ -48,5 +50,6 @@ export function buildAgentConnectPrompt(token: string, english = false): string 
       null,
       2,
     ),
+    "请把 <path-to-tongyun-planner> 替换为本机 tongyun-planner 仓库的绝对路径（即包含 scripts/planner-mcp-stdio.mjs 的那个目录）。",
   ].join("\n");
 }
