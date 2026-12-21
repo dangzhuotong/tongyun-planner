@@ -8,6 +8,8 @@
 
 一款本地优先的桌面手帐，将待办、日记、专注与回顾放在同一个温暖的窗口里。
 
+**本地优先 · 无需账号 · 数据默认只存在你的电脑上**
+
 **简体中文** · [English](README.en.md)
 
 [下载最新版](https://github.com/dangzhuotong/tongyun-planner/releases/latest) · [功能详单](docs/FEATURES.md) · [反馈问题](https://github.com/dangzhuotong/tongyun-planner/issues)
@@ -30,7 +32,7 @@ Windows · macOS · Linux
 
 ### 规划 · 看清下一步
 
-在四象限里分清轻重缓急，在列表和日历里安排时间。子任务、标签、重复规则和到期提醒，帮你把想做的事变成可以推进的步骤。
+在四象限里分清轻重缓急，在列表和日历里安排时间。四象限和清单默认只显示「今天要做」（今天、逾期和没设日期的任务），也可以切到「仅今日到期」「全部日期」；「工作 / 生活 / 学习」快捷标签能和日期组合筛选。子任务、标签、重复规则和到期提醒，帮你把想做的事变成可以推进的步骤。
 
 ### 记录 · 接住当下的想法
 
@@ -65,15 +67,35 @@ Windows · macOS · Linux
 
 AI 密钥默认不同步，导出快照不含密钥。主动开启密钥同步并设置口令后，密钥才会加密上传至你的 WebDAV。同步范围和本机存储边界见[功能详单](docs/FEATURES.md)与[安全说明](SECURITY.md)。
 
+## 内置插件宿主与 AI / MCP 本机接入
+
+### 插件：按需开关，停用也不丢数据
+
+插件随应用一起打包，在 **设置 → 插件** 里逐个启用或停用，不能从外部导入 zip 或脚本。公开版目前内置「朝花夕拾」（热榜、RSS 与稍后读），默认启用；不需要时关掉，侧栏入口会隐藏，已有收藏仍留在本机。
+
+插件可以声明自己要读写的本机键，以及要不要把内容「存成任务」「写入日记」。需要读取本机其他程序时，插件只能声明 `127.0.0.1` 或 `localhost` 上的只读 GET 前缀：桌面端只按这些前缀请求，不跟随重定向，不走代理，也不接受任意网址。这类会话令牌只保存在本机应用数据目录，停用插件时会清掉。公开安装包里没有额外插件使用这项能力。
+
+需要说明的是，插件和主程序在同一个进程里，这些限制约束的是宿主交给插件的接口，并不是安全沙箱。
+
+### AI 助手接入：默认关闭，按客户端授权
+
+桌面版提供只监听本机 `127.0.0.1` 的接口，默认关闭。在 **设置 → Agent** 为某个客户端创建授权，并勾选它能做的操作：查询任务、便签、日记，或逐条新建任务、便签、日记。同一个接口也能通过仓库里的 MCP 脚本接给支持 MCP 的 AI 客户端，工具列表只显示该令牌有权执行的操作。
+
+删除、批量修改、读取设置和访问附件都没有开放。每次操作会记在本机的操作记录里，不记录令牌和正文；授权可以随时在设置页撤销。手帐需要保持运行，接口才可用。具体用法见[本机 Agent API 与 MCP](docs/AGENT_API.md)。
+
 ## 开始使用
 
 在 [GitHub Releases](https://github.com/dangzhuotong/tongyun-planner/releases/latest) 选择对应系统的安装包：
 
+当前版本 v1.2.8：
+
 | 系统 | 安装包 |
 |:---|:---|
-| Windows | `.exe` 安装程序，或 `.msi` |
-| macOS | Universal `.dmg`，支持 Apple Silicon 与 Intel |
-| Linux | `.AppImage` 或 `.deb` |
+| Windows | [TongyunPlanner_1.2.8_x64-setup.exe](https://github.com/dangzhuotong/tongyun-planner/releases/download/v1.2.8/TongyunPlanner_1.2.8_x64-setup.exe)（推荐），或 [TongyunPlanner_1.2.8_x64_en-US.msi](https://github.com/dangzhuotong/tongyun-planner/releases/download/v1.2.8/TongyunPlanner_1.2.8_x64_en-US.msi) |
+| macOS | [TongyunPlanner_1.2.8_universal.dmg](https://github.com/dangzhuotong/tongyun-planner/releases/download/v1.2.8/TongyunPlanner_1.2.8_universal.dmg)，支持 Apple Silicon 与 Intel |
+| Linux | [TongyunPlanner_1.2.8_amd64.AppImage](https://github.com/dangzhuotong/tongyun-planner/releases/download/v1.2.8/TongyunPlanner_1.2.8_amd64.AppImage) 或 [TongyunPlanner_1.2.8_amd64.deb](https://github.com/dangzhuotong/tongyun-planner/releases/download/v1.2.8/TongyunPlanner_1.2.8_amd64.deb) |
+
+之后的新版本以 [最新 Release](https://github.com/dangzhuotong/tongyun-planner/releases/latest) 为准。
 
 首次打开后，可在 **设置 → 系统与语言** 切换中文或 English，并检查更新。
 
