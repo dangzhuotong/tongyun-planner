@@ -14,6 +14,7 @@ import {
   Paperclip,
   File,
   Trash2,
+  Pencil,
   Upload,
   Download,
   ExternalLink,
@@ -38,6 +39,8 @@ interface TaskDetailModalProps {
   onSaveNotes: (taskId: string, notes: string) => void;
   onUpdateTags: (taskId: string, tags: string[]) => void;
   onEditTask: (taskId: string, updates: Partial<Task>) => void;
+  /** 删除任务；不传时不显示删除入口。删除前会在弹窗内二次确认。 */
+  onDeleteTask?: (taskId: string) => void;
   allTasks?: Task[]; // for dependency selection
   pomodoroLogs?: PomodoroLog[];
   handleStartFocus?: (taskId: string, taskTitle: string) => void;
@@ -53,6 +56,7 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
     onSaveNotes,
     onUpdateTags,
     onEditTask,
+    onDeleteTask,
     allTasks,
     pomodoroLogs,
     handleStartFocus,
@@ -67,6 +71,22 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
     const [tagInput, setTagInput] = useState("");
     const tags = task.tags ?? [];
     const estimatedPomodoros = task.estimatedPomodoros ?? 0;
+    // 标题编辑：null 表示未在编辑。Esc 取消后紧接着的失焦不再保存。
+    const [titleDraft, setTitleDraft] = useState<string | null>(null);
+    const skipTitleBlur = useRef(false);
+    const [confirmDelete, setConfirmDelete] = useState(false);
+
+    const commitTitle = () => {
+      if (titleDraft === null) return;
+      const next = titleDraft.trim();
+      setTitleDraft(null);
+      // 空标题不覆盖原标题。
+      if (next && next !== task.title) onEditTask(task.id, { title: next });
+    };
+    const cancelTitle = () => {
+      skipTitleBlur.current = true;
+      setTitleDraft(null);
+    };
 
     const pomodoroStats = React.useMemo(
       () => getTaskPomodoroStats(task.id, pomodoroLogs || []),
@@ -118,15 +138,17 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
       };
     }, [task.attachments]);
 
+    const editingTitle = titleDraft !== null;
     useEffect(() => {
       const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === "Escape") onClose();
+        // 正在编辑标题时，Esc 只取消编辑，不关闭弹窗。
+        if (e.key === "Escape" && !editingTitle) onClose();
       };
       window.addEventListener("keydown", handleKeyDown);
       return () => {
         window.removeEventListener("keydown", handleKeyDown);
       };
-    }, [onClose]);
+    }, [onClose, editingTitle]);
 
     return (
       <div
@@ -140,10 +162,50 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
         >
           {/* Header */}
           <div className="flex items-center justify-between px-5 py-4 border-b border-[#EFEBE4] dark:border-[#33353A]">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
-                {task.title}
-              </span>
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              {titleDraft !== null ? (
+                <input
+                  type="text"
+                  value={titleDraft}
+                  autoFocus
+                  aria-label={tc.editTitle || "编辑任务标题"}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onBlur={() => {
+                    if (skipTitleBlur.current) {
+                      skipTitleBlur.current = false;
+                      return;
+                    }
+                    commitTitle();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      commitTitle();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      cancelTitle();
+                    }
+                  }}
+                  className="flex-1 min-w-0 text-sm font-bold text-slate-800 dark:text-slate-100 bg-[#FAF8F5] dark:bg-[#26282E] border border-[#C4D7B2] dark:border-[#4D7C5D] rounded-lg px-2 py-0.5 focus:outline-none"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    skipTitleBlur.current = false;
+                    setTitleDraft(task.title);
+                  }}
+                  title={tc.editTitle || "编辑任务标题"}
+                  className="group/title flex items-center gap-1.5 min-w-0 text-left rounded-lg px-1 -mx-1 py-0.5 hover:bg-[#FAF8F5] dark:hover:bg-[#26282E] transition-colors cursor-text"
+                >
+                  <span className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
+                    {task.title}
+                  </span>
+                  <Pencil className="w-3 h-3 flex-shrink-0 text-slate-300 dark:text-slate-500 group-hover/title:text-[#4D7C5D] dark:group-hover/title:text-[#78C496] transition-colors" />
+                </button>
+              )}
               {task.repeat && task.repeat !== "none" && (
                 <span className="text-[8.5px] px-1.5 py-0.5 rounded-lg border bg-[#F0F5F1] dark:bg-[#202E24] border-[#DEEAE2] dark:border-[#2D4534] text-[#4D7C5D] dark:text-[#78C496] font-bold flex items-center gap-1 flex-shrink-0">
                   <Repeat className="w-2.5 h-2.5" />
@@ -719,6 +781,46 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = React.memo(
               </div>
             </div>
           </div>
+
+          {/* Footer: delete task with inline confirmation */}
+          {onDeleteTask && (
+            <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-[#EFEBE4] dark:border-[#33353A]">
+              {confirmDelete ? (
+                <>
+                  <span className="text-[10px] text-[#A34E36] dark:text-[#E06D53] mr-auto">
+                    {tc.confirmDeleteTask || "确定删除这个任务？"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDelete(false);
+                      onDeleteTask(task.id);
+                      onClose();
+                    }}
+                    className="text-[10px] font-semibold px-2.5 py-1 rounded-lg bg-[#A34E36] text-white hover:bg-[#8A4029] cursor-pointer transition-colors"
+                  >
+                    {t.common.delete}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="text-[10px] px-2.5 py-1 rounded-lg border border-[#EFEBE4] dark:border-[#33353A] text-slate-500 dark:text-slate-300 hover:bg-[#FAF8F5] dark:hover:bg-[#26282E] cursor-pointer transition-colors"
+                  >
+                    {t.common.cancel}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-lg text-slate-400 hover:text-[#A34E36] dark:hover:text-[#E06D53] hover:bg-[#FCF2F0] dark:hover:bg-[#332224] cursor-pointer transition-colors"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  {t.listView.deleteTask}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Image preview lightbox */}

@@ -164,6 +164,8 @@ const en: Translations = {
     startFocus: "Start focus on this task",
     focus: "Focus",
     complete: "Done",
+    editTask: "Edit task",
+    confirmDelete: "Delete?",
   },
 
   taskCard: {
@@ -196,6 +198,8 @@ const en: Translations = {
     priorityHigh: "High",
     priorityMedium: "Medium",
     priorityLow: "Low",
+    editTitle: "Edit task title",
+    confirmDeleteTask: "Delete this task?",
     detail: "Details",
     focusing: "Focusing...",
     pomodorosSpent: "{count} pomodoros ({minutes}m)",

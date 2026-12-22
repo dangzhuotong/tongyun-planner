@@ -1,6 +1,7 @@
 // 在播放器的主文档内运行。初始加载和媒体替换时都沿用手帐滑块的音量。
 ((initial) => {
-  if (window.top !== window || location.protocol !== "https:") return;
+  // Windows 的 YouTube 在本地包装页的 iframe 中播放，子框架同样需要跟随音量。
+  if (location.protocol !== "https:") return;
   const youtube =
     ["www.youtube-nocookie.com", "www.youtube.com"].includes(location.hostname) &&
     location.pathname.startsWith("/embed/");

@@ -160,6 +160,8 @@ const zhCN: Translations = {
     startFocus: "开始专注该任务",
     focus: "⏱️ 专注",
     complete: "完成",
+    editTask: "编辑任务",
+    confirmDelete: "删除？",
   },
 
   taskCard: {
@@ -192,6 +194,8 @@ const zhCN: Translations = {
     priorityHigh: "高",
     priorityMedium: "中",
     priorityLow: "低",
+    editTitle: "编辑任务标题",
+    confirmDeleteTask: "确定删除这个任务？",
     detail: "详情",
     focusing: "专注中...",
     pomodorosSpent: "已专注 {count} 个番茄（{minutes} 分钟）",

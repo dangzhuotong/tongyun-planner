@@ -1,5 +1,7 @@
 //! 外部音源只在同一可执行文件的播放器模式中加载。它有自己的系统事件循环，
 //! 不启动手帐、托盘、数据库或 Tauri IPC。主进程不持有、也不销毁第三方 WebView。
+#[cfg(windows)]
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{self, Child, Command, Stdio};
@@ -317,7 +319,87 @@ fn embed_provider(raw: &str) -> Option<Provider> {
 }
 
 fn player_navigation_allowed(raw: &str) -> bool {
-    reqwest::Url::parse(raw).is_ok_and(|url| matches!(url.scheme(), "https" | "about"))
+    reqwest::Url::parse(raw).is_ok_and(|url| {
+        matches!(url.scheme(), "https" | "about") || is_youtube_wrapper_url(url.as_str())
+    })
+}
+
+/// Windows 上承载 YouTube 嵌入页的本地包装页所用的自定义协议。
+/// WebView2 会把它映射成 https://planner-noise.localhost/，包装页本身因此是合法的 HTTPS 来源。
+#[cfg(windows)]
+fn not_found() -> wry::http::Response<Cow<'static, [u8]>> {
+    wry::http::Response::builder()
+        .status(404)
+        .body(Cow::<[u8]>::Borrowed(&[]))
+        .expect("static response")
+}
+
+#[cfg(windows)]
+const WRAPPER_SCHEME: &str = "planner-noise";
+#[cfg(windows)]
+const WRAPPER_URL: &str = "planner-noise://localhost/";
+
+#[cfg(windows)]
+fn is_youtube_wrapper_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    let local_wrapper = match url.scheme() {
+        "planner-noise" => url.host_str() == Some("localhost"),
+        "https" => url.host_str() == Some("planner-noise.localhost"),
+        _ => false,
+    };
+    local_wrapper
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && matches!(url.path(), "" | "/")
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+#[cfg(not(windows))]
+fn is_youtube_wrapper_url(_raw: &str) -> bool {
+    false
+}
+
+#[cfg(any(windows, test))]
+fn escape_html_attribute(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// 包装页自身是本地 HTTPS 来源，页面里的全屏 iframe 由浏览器按默认策略
+/// 自动带上该来源作为 Referer，不依赖导航时附加的自定义请求头。
+/// 只接受已通过白名单校验的 YouTube 嵌入地址。
+#[cfg(any(windows, test))]
+fn youtube_wrapper_html(embed_url: &str) -> Option<String> {
+    if embed_provider(embed_url) != Some(Provider::YouTube) {
+        return None;
+    }
+    let src = escape_html_attribute(embed_url);
+    Some(format!(
+        concat!(
+            r#"<!doctype html><html><head><meta charset="utf-8">"#,
+            r#"<meta name="referrer" content="strict-origin-when-cross-origin">"#,
+            r#"<style>html,body{{margin:0;height:100%;background:#000;overflow:hidden}}"#,
+            r#"iframe{{border:0;width:100%;height:100%;display:block}}</style></head><body>"#,
+            r#"<iframe src="{}" referrerpolicy="strict-origin-when-cross-origin" "#,
+            r#"allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>"#,
+            "</body></html>"
+        ),
+        src
+    ))
 }
 
 /// YouTube 的桌面 WebView 要求以应用标识为 HTTPS 来源。仅向已验证的
@@ -435,6 +517,44 @@ pub(crate) fn run_player() -> Result<(), Box<dyn std::error::Error>> {
     // WKWebView 不支持 data_directory，改用独立的非持久化数据存储。
     #[cfg(target_os = "macos")]
     let builder = builder.with_incognito(true);
+    // WebView2 的 NavigateWithWebResourceRequest 会丢弃 Referer，导致 YouTube 报错误 153。
+    // Windows 上改为加载本地 HTTPS 包装页，由页面内的 iframe 正常发出 Referer。
+    #[cfg(windows)]
+    let wrapper = (embed_provider(&config.url) == Some(Provider::YouTube))
+        .then(|| youtube_wrapper_html(&config.url))
+        .flatten();
+    #[cfg(windows)]
+    let builder = if let Some(html) = wrapper.clone() {
+        use wry::WebViewBuilderExtWindows;
+        builder.with_https_scheme(true).with_custom_protocol(
+            WRAPPER_SCHEME.into(),
+            move |_id, request| {
+                let ok = request.method() == wry::http::Method::GET
+                    && is_youtube_wrapper_url(&request.uri().to_string());
+                if ok {
+                    wry::http::Response::builder()
+                        .header(wry::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+                        .header("Referrer-Policy", "strict-origin-when-cross-origin")
+                        .header("Cache-Control", "no-store")
+                        .body(Cow::Owned(html.clone().into_bytes()))
+                        .unwrap_or_else(|_| not_found())
+                } else {
+                    not_found()
+                }
+            },
+        )
+    } else {
+        builder
+    };
+    #[cfg(windows)]
+    let builder = if wrapper.is_some() {
+        builder.with_url(WRAPPER_URL)
+    } else if headers.is_empty() {
+        builder.with_url(config.url)
+    } else {
+        builder.with_url_and_headers(config.url, headers)
+    };
+    #[cfg(not(windows))]
     let builder = if headers.is_empty() {
         builder.with_url(config.url)
     } else {
@@ -520,6 +640,58 @@ mod tests {
             "file:///tmp/player.html",
         ] {
             assert!(player_headers(url, APP_ID).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn youtube_wrapper_embeds_only_whitelisted_youtube_urls() {
+        for host in ["www.youtube-nocookie.com", "www.youtube.com"] {
+            let url = format!("https://{host}/embed/xliiGJNlnal?rel=0&autoplay=1");
+            let html = youtube_wrapper_html(&url).unwrap();
+            assert!(html.contains(&format!(
+                "<iframe src=\"https://{host}/embed/xliiGJNlnal?rel=0&amp;autoplay=1\""
+            )));
+            assert!(html.contains("referrerpolicy=\"strict-origin-when-cross-origin\""));
+            assert!(html.contains("allow=\"autoplay;"));
+            assert_eq!(html.matches("<iframe").count(), 1);
+        }
+        for url in [
+            "https://player.bilibili.com/player.html?bvid=BV1ue4y167SD",
+            "http://www.youtube.com/embed/xliiGJNlnal",
+            "https://www.youtube.com/watch?v=xliiGJNlnal",
+            "https://www.youtube.com.evil.test/embed/xliiGJNlnal",
+        ] {
+            assert!(youtube_wrapper_html(url).is_none(), "{url}");
+        }
+    }
+
+    #[test]
+    fn html_attribute_escaping_neutralizes_markup() {
+        assert_eq!(
+            escape_html_attribute("a&b\"c'd<e>"),
+            "a&amp;b&quot;c&#39;d&lt;e&gt;"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_wrapper_navigation_only_allows_the_local_wrapper_page() {
+        for url in [
+            "planner-noise://localhost/",
+            "planner-noise://localhost",
+            "https://planner-noise.localhost/",
+        ] {
+            assert!(player_navigation_allowed(url), "{url}");
+        }
+        for url in [
+            "planner-noise://evil.test/",
+            "http://planner-noise.localhost/",
+            "https://planner-noise.localhost.evil.test/",
+            "planner-noise://localhost/other",
+            "planner-noise://localhost/?next=https://evil.test",
+            "https://user@planner-noise.localhost/",
+        ] {
+            assert!(!player_navigation_allowed(url), "{url}");
         }
     }
 

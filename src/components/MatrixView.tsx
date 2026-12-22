@@ -16,6 +16,9 @@ import {
   Plus,
   Sparkles,
   Moon,
+  Pencil,
+  Trash2,
+  X,
 } from "lucide-react";
 import type { Task, TaskCategory, PomodoroLog } from "../types";
 import { PLANNER_COLORS, getDueDateCountdown, PRIORITY_META } from "../constants";
@@ -54,6 +57,8 @@ interface MatrixViewProps {
   handleTogglePin: (id: string) => void;
   onTaskClick?: (task: Task) => void;
   onEditTask?: (id: string, updates: Partial<Task>) => void;
+  /** 删除任务；不传时卡片不显示删除入口。删除前在卡片上二次确认。 */
+  handleDeleteTask?: (id: string) => void;
   searchQuery?: string;
   setSearchQuery?: (q: string) => void;
   showAiInbox?: boolean;
@@ -74,6 +79,7 @@ export const MatrixView: React.FC<MatrixViewProps> = React.memo(
     handleTogglePin,
     onTaskClick,
     onEditTask,
+    handleDeleteTask,
     searchQuery,
     setSearchQuery,
     showAiInbox,
@@ -99,6 +105,8 @@ export const MatrixView: React.FC<MatrixViewProps> = React.memo(
       [tasks, due, today],
     );
     const [activeAddQuadrant, setActiveAddQuadrant] = useState<TaskCategory | null>(null);
+    // 卡片上等待二次确认删除的任务
+    const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
     const [mobileActiveQuadrant, setMobileActiveQuadrant] =
       useState<TaskCategory>("urgent-important");
 
@@ -611,7 +619,52 @@ export const MatrixView: React.FC<MatrixViewProps> = React.memo(
                             </div>
 
                             {/* Hover Actions */}
-                            <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200 shrink-0">
+                            {confirmDeleteId === task.id && handleDeleteTask ? (
+                              <div
+                                className="flex items-center gap-1 shrink-0"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <span className="text-[9px] font-bold text-[#A34E36] dark:text-[#E06D53] whitespace-nowrap">
+                                  {m.confirmDelete || "删除？"}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteId(null);
+                                    handleDeleteTask(task.id);
+                                  }}
+                                  className="p-1 rounded shrink-0 cursor-pointer bg-[#A34E36] text-white hover:bg-[#8A4029] transition-colors"
+                                  title={lv.deleteTask}
+                                  aria-label={lv.deleteTask}
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="p-1 rounded shrink-0 cursor-pointer text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                                  title={t.common.cancel}
+                                  aria-label={t.common.cancel}
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                            <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200 shrink-0">
+                              {onTaskClick && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onTaskClick(task);
+                                  }}
+                                  className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+                                  title={m.editTask || "编辑任务"}
+                                  aria-label={m.editTask || "编辑任务"}
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               <button
                                 onClick={() => handleTogglePin(task.id)}
                                 className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
@@ -698,7 +751,23 @@ export const MatrixView: React.FC<MatrixViewProps> = React.memo(
                                   className={`w-3.5 h-3.5 ${isCompleting ? "text-[#4D7C5D]" : ""}`}
                                 />
                               </button>
+
+                              {handleDeleteTask && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setConfirmDeleteId(task.id);
+                                  }}
+                                  className="p-1 rounded hover:bg-[#FCF2F0] dark:hover:bg-[#332224] shrink-0 cursor-pointer text-slate-400 hover:text-[#A34E36] dark:hover:text-[#E06D53] transition-colors"
+                                  title={lv.deleteTask}
+                                  aria-label={lv.deleteTask}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
+                            )}
                           </div>
 
                           {/* Row 2: Description (if present) */}
