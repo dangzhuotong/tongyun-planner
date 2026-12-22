@@ -37,14 +37,29 @@ describe("独立播放器音量", () => {
     expect(media.volume).toBe(0.83);
   });
 
-  it("不控制无关网页或子框架", () => {
+  it("不控制无关网页", () => {
     for (const { adjust, media } of [
       player("https://example.com/embed/xliiGJNlnal"),
-      player("https://www.youtube.com/embed/xliiGJNlnal", true),
+      player("https://example.com/embed/xliiGJNlnal", true),
       player("https://www.youtube.com/watch?v=xliiGJNlnal"),
+      player("https://planner-noise.localhost/", false),
     ]) {
       adjust(0);
       expect(media).toEqual({ volume: 1, muted: false });
+    }
+  });
+
+  it("Windows 包装页里的 YouTube 子框架同样跟随滑块音量", () => {
+    for (const url of [
+      "https://www.youtube-nocookie.com/embed/xliiGJNlnal",
+      "https://www.youtube.com/embed/xliiGJNlnal?rel=0&autoplay=1",
+    ]) {
+      const { media, adjust } = player(url, true);
+      expect(media.volume).toBe(0.35);
+      adjust(0);
+      expect(media).toEqual({ volume: 0, muted: true });
+      adjust(60);
+      expect(media).toEqual({ volume: 0.6, muted: false });
     }
   });
 });
