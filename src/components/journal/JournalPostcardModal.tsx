@@ -2,6 +2,7 @@ import React, { useRef, useState } from "react";
 import { X, Download, Copy, Check, Sparkles, Heart } from "lucide-react";
 import type { JournalEntry, Task } from "../../types";
 import { taskBelongsToLocalDate } from "../../utils/date";
+import { journalAttachmentSrc } from "../../utils/journalAttachmentStorage";
 
 interface JournalPostcardModalProps {
   isOpen: boolean;
@@ -80,11 +81,11 @@ export const JournalPostcardModal: React.FC<JournalPostcardModalProps> = ({
     ctx.beginPath();
     ctx.arc(width - 64, 60, 26, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.font = "bold 10px monospace";
+    ctx.font = "bold 9px monospace";
     ctx.fillStyle = "#A34E36";
     ctx.textAlign = "center";
-    ctx.fillText("TONGYUN", width - 64, 56);
-    ctx.fillText(`${dateStr}`, width - 64, 70);
+    ctx.fillText("TONGYUN", width - 64, 56, 44);
+    ctx.fillText(dateStr.slice(5), width - 64, 70, 44);
     ctx.restore();
 
     // 4. 心情展示
@@ -112,10 +113,25 @@ export const JournalPostcardModal: React.FC<JournalPostcardModalProps> = ({
         await new Promise((resolve) => {
           img.onload = resolve;
           img.onerror = resolve; // 即使失败也继续渲染文本
-          img.src = firstImage.path;
+          img.src = journalAttachmentSrc(firstImage.path);
         });
         if (img.width > 0) {
-          ctx.drawImage(img, 46, 145, width - 92, 140);
+          const targetW = width - 92;
+          const targetH = 140;
+          const scale = Math.max(targetW / img.width, targetH / img.height);
+          const sw = targetW / scale;
+          const sh = targetH / scale;
+          ctx.drawImage(
+            img,
+            (img.width - sw) / 2,
+            (img.height - sh) / 2,
+            sw,
+            sh,
+            46,
+            145,
+            targetW,
+            targetH,
+          );
         }
       } catch {
         // 容错
@@ -127,14 +143,32 @@ export const JournalPostcardModal: React.FC<JournalPostcardModalProps> = ({
     ctx.fillStyle = "#374151";
     ctx.font = "14px/1.7 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, serif";
     const content = entry?.content || "今天也是用心记录日常的一天，岁序常易，华章日新。";
-    
-    // 简易多行文本折行渲染
-    const maxCharsPerLine = 24;
-    const lines = [];
-    for (let i = 0; i < content.length && lines.length < 8; i += maxCharsPerLine) {
-      lines.push(content.slice(i, i + maxCharsPerLine));
+
+    // 保留原文换行，并按实际文字宽度折行。
+    const lines: string[] = [];
+    const maxWidth = width - 72;
+    for (const paragraph of content.replace(/\r\n?/g, "\n").split("\n")) {
+      let line = "";
+      for (const char of Array.from(paragraph)) {
+        if (line && ctx.measureText(line + char).width > maxWidth) {
+          lines.push(line);
+          line = "";
+        }
+        line += char;
+      }
+      lines.push(line);
     }
-    lines.forEach((line, idx) => {
+    const bottom = todayDone.length > 0 ? height - 110 : height - 60;
+    const maxLines = Math.max(1, Math.floor((bottom - textStartY) / 24) + 1);
+    const visibleLines = lines.slice(0, maxLines);
+    if (lines.length > maxLines) {
+      let last = visibleLines[maxLines - 1];
+      while (last && ctx.measureText(last + "…").width > maxWidth) {
+        last = Array.from(last).slice(0, -1).join("");
+      }
+      visibleLines[maxLines - 1] = last + "…";
+    }
+    visibleLines.forEach((line, idx) => {
       ctx.fillText(line, 36, textStartY + idx * 24);
     });
 
@@ -148,12 +182,24 @@ export const JournalPostcardModal: React.FC<JournalPostcardModalProps> = ({
 
       ctx.fillStyle = "#4D7C5D";
       ctx.font = "bold 12px system-ui, sans-serif";
-      ctx.fillText(`🌿 今日完成 ${todayDone.length} 项心愿与待办:`, 48, badgeY + 22);
+      const doneLabel = "🌿 今日完成 " + todayDone.length + " 项";
+      ctx.fillText(doneLabel, 48, badgeY + 22);
+      const sampleX = 48 + ctx.measureText(doneLabel).width + 12;
 
-      const doneSample = todayDone.slice(0, 2).map((t) => t.title).join(" · ");
+      let doneSample = todayDone
+        .slice(0, 2)
+        .map((t) => t.title)
+        .join(" · ");
       ctx.fillStyle = "#6B7280";
       ctx.font = "11px system-ui, sans-serif";
-      ctx.fillText(doneSample.length > 20 ? doneSample.slice(0, 20) + "…" : doneSample, 210, badgeY + 22);
+      const available = width - 48 - sampleX;
+      if (ctx.measureText(doneSample).width > available) {
+        while (doneSample && ctx.measureText(doneSample + "…").width > available) {
+          doneSample = Array.from(doneSample).slice(0, -1).join("");
+        }
+        doneSample += "…";
+      }
+      ctx.fillText(doneSample, sampleX, badgeY + 22);
     }
 
     // 8. 底部手写落款
@@ -186,9 +232,7 @@ export const JournalPostcardModal: React.FC<JournalPostcardModalProps> = ({
       canvas.toBlob(async (blob) => {
         if (!blob) return;
         try {
-          await navigator.clipboard.write([
-            new ClipboardItem({ "image/png": blob }),
-          ]);
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
           setCopied(true);
           setTimeout(() => setCopied(false), 2000);
         } catch {
@@ -203,8 +247,7 @@ export const JournalPostcardModal: React.FC<JournalPostcardModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs select-none animate-fade-in">
-      <div className="relative w-full max-w-lg bg-[#FAF8F5] dark:bg-[#1E2026] border border-[#E8E2D5] dark:border-[#33353A] rounded-3xl shadow-2xl flex flex-col overflow-hidden">
-        
+      <div className="relative w-full max-w-lg bg-[#FAF8F5] dark:bg-[#1E2026] border border-[#E8E2D5] dark:border-[#33353A] rounded-3xl shadow-2xl flex flex-col overflow-hidden max-h-[calc(100dvh-2rem)]">
         {/* 头部导航 */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-[#E8E2D5] dark:border-[#33353A] bg-white/70 dark:bg-[#252830]/70">
           <div className="flex items-center gap-2.5">
@@ -215,15 +258,14 @@ export const JournalPostcardModal: React.FC<JournalPostcardModalProps> = ({
               <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">
                 生成手账明信片
               </h3>
-              <p className="text-[10px] text-slate-400">
-                将今日日记排版为唯美卡片，一键保存分享
-              </p>
+              <p className="text-[10px] text-slate-400">将今日日记排版为唯美卡片，一键保存分享</p>
             </div>
           </div>
 
           <button
             type="button"
             onClick={onClose}
+            aria-label="关闭明信片"
             className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -231,10 +273,10 @@ export const JournalPostcardModal: React.FC<JournalPostcardModalProps> = ({
         </div>
 
         {/* 预览卡片主体 */}
-        <div className="p-6 flex justify-center overflow-y-auto max-h-[65vh] custom-scrollbar bg-slate-100/50 dark:bg-[#15161A]/50">
+        <div className="p-6 flex items-start justify-center overflow-y-auto min-h-0 max-h-[65vh] custom-scrollbar bg-slate-100/50 dark:bg-[#15161A]/50">
           <div
             ref={cardRef}
-            className="w-full max-w-sm bg-[#FFFDF9] dark:bg-[#242730] border border-[#E8E2D5] dark:border-[#383B44] rounded-2xl p-6 shadow-xl relative select-none"
+            className="w-full max-w-sm shrink-0 self-start bg-[#FFFDF9] dark:bg-[#242730] border border-[#E8E2D5] dark:border-[#383B44] rounded-2xl p-6 shadow-xl relative select-none"
           >
             {/* 和纸胶带装饰 */}
             <div className="absolute -top-2.5 left-1/2 -translate-x-1/2 w-24 h-5 bg-[#D4A373]/40 rounded-sm transform -rotate-1 border-t border-b border-white/40" />
@@ -251,9 +293,9 @@ export const JournalPostcardModal: React.FC<JournalPostcardModalProps> = ({
               </div>
 
               {/* 复古邮戳 */}
-              <div className="w-13 h-13 rounded-full border-2 border-dashed border-[#A34E36]/50 flex flex-col items-center justify-center text-[#A34E36] transform rotate-12">
-                <span className="text-[8px] font-mono font-bold tracking-tighter">AERO</span>
-                <span className="text-[7px] font-mono">{dateStr}</span>
+              <div className="w-13 h-13 shrink-0 rounded-full border-2 border-dashed border-[#A34E36]/50 flex flex-col items-center justify-center text-[#A34E36] transform rotate-12">
+                <span className="text-[8px] font-mono font-bold tracking-tighter">TONGYUN</span>
+                <span className="text-[7px] font-mono whitespace-nowrap">{dateStr.slice(5)}</span>
               </div>
             </div>
 
@@ -269,7 +311,7 @@ export const JournalPostcardModal: React.FC<JournalPostcardModalProps> = ({
             {firstImage && (
               <div className="my-4 bg-white dark:bg-[#1A1C20] p-2.5 pb-4 rounded-xl shadow-xs border border-[#E8E2D5] dark:border-[#33353A] transform -rotate-1">
                 <img
-                  src={firstImage.path}
+                  src={journalAttachmentSrc(firstImage.path)}
                   alt="今日照片"
                   className="w-full aspect-[4/3] object-cover rounded-md"
                 />
@@ -289,7 +331,10 @@ export const JournalPostcardModal: React.FC<JournalPostcardModalProps> = ({
               <div className="mt-4 p-2.5 rounded-xl bg-[#F0F5F1] dark:bg-[#1C2620] border border-[#DEEAE2] dark:border-[#263D2E] text-[11px] text-[#4D7C5D] dark:text-[#78C496]">
                 <span className="font-bold">🌿 今日斩获 {todayDone.length} 项成就: </span>
                 <span className="text-slate-500 dark:text-slate-400">
-                  {todayDone.slice(0, 2).map((t) => t.title).join(" · ")}
+                  {todayDone
+                    .slice(0, 2)
+                    .map((t) => t.title)
+                    .join(" · ")}
                 </span>
               </div>
             )}
@@ -303,32 +348,33 @@ export const JournalPostcardModal: React.FC<JournalPostcardModalProps> = ({
         </div>
 
         {/* 底部操作条 */}
-        <div className="px-6 py-4 border-t border-[#E8E2D5] dark:border-[#33353A] bg-white/70 dark:bg-[#252830]/70 flex items-center justify-between">
-          <span className="text-xs text-slate-400">
-            支持复制到剪贴板，直接粘贴到微信/小红书
-          </span>
-          <div className="flex items-center gap-2">
+        <div className="px-6 py-4 border-t border-[#E8E2D5] dark:border-[#33353A] bg-white/70 dark:bg-[#252830]/70 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <span className="text-[11px] text-slate-400">支持复制到剪贴板，可粘贴分享</span>
+          <div className="ml-auto flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleCopy}
               disabled={saving}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold border border-[#E8E2D5] dark:border-[#383A42] text-slate-700 dark:text-slate-200 hover:bg-[#FAF8F5] dark:hover:bg-[#2A2C35] cursor-pointer transition-colors"
+              className="flex items-center gap-1.5 px-3.5 py-1.5 whitespace-nowrap shrink-0 rounded-xl text-xs font-bold border border-[#E8E2D5] dark:border-[#383A42] text-slate-700 dark:text-slate-200 hover:bg-[#FAF8F5] dark:hover:bg-[#2A2C35] cursor-pointer transition-colors"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-green-600" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? (
+                <Check className="w-3.5 h-3.5 text-green-600" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
               <span>{copied ? "已复制到剪贴板！" : "复制图片"}</span>
             </button>
             <button
               type="button"
               onClick={handleDownload}
               disabled={saving}
-              className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-bold bg-[#4D7C5D] hover:bg-[#3F684C] text-white shadow-xs cursor-pointer transition-colors"
+              className="flex items-center gap-1.5 px-4 py-1.5 whitespace-nowrap shrink-0 rounded-xl text-xs font-bold bg-[#4D7C5D] hover:bg-[#3F684C] text-white shadow-xs cursor-pointer transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
               <span>{saving ? "正在导出..." : "保存高清 PNG"}</span>
             </button>
           </div>
         </div>
-
       </div>
     </div>
   );
