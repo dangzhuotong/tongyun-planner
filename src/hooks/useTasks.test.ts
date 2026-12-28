@@ -392,3 +392,43 @@ describe("task edits between windows", () => {
     expect(harness.syncActive).toHaveBeenCalledOnce();
   });
 });
+
+describe("batch complete and edit tasks", () => {
+  it("completes multiple tasks atomically, skips blocked tasks, and syncs each completion", () => {
+    const dep: Task = { id: "dep", title: "Dep", category: "urgent-important", dueDate: "2026-12-28" };
+    const blocked: Task = {
+      id: "blocked",
+      title: "Blocked",
+      category: "urgent-important",
+      dueDate: "2026-12-28",
+      dependsOn: ["missing"],
+    };
+    const missing: Task = { id: "missing", title: "Missing", category: "important-not-urgent" };
+    const res = RenderTasks([dep, blocked, missing]).handleCompleteTasks([dep.id, blocked.id]);
+
+    expect(res).toEqual({ completedCount: 1, blockedCount: 1 });
+    expect(RenderTasks().tasks.map((t) => t.id)).toEqual(["blocked", "missing"]);
+    expect(RenderTasks().completedTasks.map((t) => t.id)).toEqual(["dep"]);
+    expect(harness.sync).toHaveBeenCalledOnce();
+    expect(harness.sync.mock.calls[0][0]).toBe("dep");
+    expect(harness.sync.mock.calls[0][1]).toBe("complete");
+  });
+
+  it("edits category and dueDate across multiple tasks in one save and syncs each changed task", async () => {
+    const first: Task = { id: "t1", title: "One", category: "urgent-important", dueDate: "2026-12-28" };
+    const second: Task = { id: "t2", title: "Two", category: "important-not-urgent", dueDate: "2026-12-28" };
+    const changed = RenderTasks([first, second]).handleEditTasks([first.id, second.id], {
+      category: "urgent-not-important",
+      dueDate: "2026-12-29",
+    });
+    await Promise.resolve();
+
+    expect(changed).toBe(2);
+    expect(RenderTasks().tasks.every((t) => t.category === "urgent-not-important")).toBe(true);
+    expect(RenderTasks().tasks.every((t) => t.dueDate === "2026-12-29")).toBe(true);
+    expect(harness.syncActive).toHaveBeenCalledOnce();
+    expect(harness.sync).toHaveBeenCalledTimes(2);
+    expect(harness.sync.mock.calls[0][1]).toBe("task_edit");
+    expect(harness.sync.mock.calls[1][1]).toBe("task_edit");
+  });
+});

@@ -1,7 +1,8 @@
-import React, { useMemo, useState, useRef } from "react";
+import React, { useEffect, useMemo, useState, useRef } from "react";
 import {
   Search,
   Check,
+  CheckSquare,
   Trash2,
   FileEdit,
   Clock,
@@ -10,9 +11,17 @@ import {
   Pin,
   Repeat,
   ListTodo,
+  X,
 } from "lucide-react";
 import type { Task, PomodoroLog } from "../types";
-import { FILTER_OPTIONS, getDueDateCountdown, PRIORITY_META } from "../constants";
+import {
+  CATEGORY_META,
+  FILTER_OPTIONS,
+  getDueDateCountdown,
+  PRIORITY_META,
+  PRIORITY_OPTIONS,
+} from "../constants";
+import { computeBatchDueDate, type BatchDueDatePreset } from "../utils/taskBatch";
 import { CustomSelect } from "./CustomSelect";
 import { QuickAddTask } from "./QuickAddTask";
 import { useTranslation } from "../i18n/LanguageContext";
@@ -35,7 +44,10 @@ interface ListViewProps {
   tagFilter: string;
   setTagFilter: (t: string) => void;
   handleComplete: (id: string) => void;
+  handleCompleteTasks?: (ids: string[]) => { completedCount: number; blockedCount: number };
+  handleEditTasks?: (ids: string[], updates: Partial<Task>) => number;
   handleDeleteTask: (id: string) => void;
+  handleDeleteTasks?: (ids: string[]) => void;
   expandedNoteId: string | null;
   setExpandedNoteId: (id: string | null) => void;
   editingNotes: string;
@@ -71,7 +83,10 @@ export const ListView: React.FC<ListViewProps> = React.memo(
     tagFilter,
     setTagFilter,
     handleComplete,
+    handleCompleteTasks,
+    handleEditTasks,
     handleDeleteTask,
+    handleDeleteTasks,
     expandedNoteId,
     setExpandedNoteId,
     editingNotes,
@@ -135,6 +150,52 @@ export const ListView: React.FC<ListViewProps> = React.memo(
       toastTimer.current = window.setTimeout(() => setToast(null), 2200);
     };
 
+    // 多选与批量操作状态
+    const [batchMode, setBatchMode] = useState(false);
+    const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+    const [confirmingBatchDelete, setConfirmingBatchDelete] = useState(false);
+
+    const exitBatchMode = () => {
+      setBatchMode(false);
+      setSelectedIds(new Set());
+      setConfirmingBatchDelete(false);
+    };
+
+    const toggleBatchMode = () => {
+      if (batchMode) {
+        exitBatchMode();
+      } else {
+        setBatchMode(true);
+        setConfirmingBatchDelete(false);
+        setExpandedNoteId(null);
+      }
+    };
+
+    const toggleSelectTask = (id: string) => {
+      setConfirmingBatchDelete(false);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+    };
+
+    useEffect(() => {
+      if (!batchMode) return;
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (event.key !== "Escape") return;
+        if (confirmingBatchDelete) {
+          setConfirmingBatchDelete(false);
+        } else {
+          setBatchMode(false);
+          setSelectedIds(new Set());
+        }
+      };
+      window.addEventListener("keydown", onKeyDown);
+      return () => window.removeEventListener("keydown", onKeyDown);
+    }, [batchMode, confirmingBatchDelete]);
+
     // 划掉动画状态
     const [completingTaskIds, setCompletingTaskIds] = useState<Set<string>>(new Set());
 
@@ -178,6 +239,107 @@ export const ListView: React.FC<ListViewProps> = React.memo(
         });
     }, [categoryFilter, debouncedQuery, showFavoritesOnly, tagFilter, tasks, project, due, today]);
 
+    // 仅对当前可见且仍存在的任务生效，筛选切换时不会误操作隐藏项
+    const visibleSelectedIds = useMemo(
+      () => filteredTasks.filter((task) => selectedIds.has(task.id)).map((task) => task.id),
+      [filteredTasks, selectedIds],
+    );
+    const visibleSelectedSet = useMemo(() => new Set(visibleSelectedIds), [visibleSelectedIds]);
+    const allVisibleSelected =
+      filteredTasks.length > 0 && visibleSelectedIds.length === filteredTasks.length;
+
+    const handleToggleSelectAll = () => {
+      setConfirmingBatchDelete(false);
+      if (allVisibleSelected) {
+        setSelectedIds(new Set());
+      } else {
+        setSelectedIds(new Set(filteredTasks.map((task) => task.id)));
+      }
+    };
+
+    const handleBatchComplete = () => {
+      if (visibleSelectedIds.length === 0) return;
+      audioEngine.playPencilScratchSound();
+      if (handleCompleteTasks) {
+        const { completedCount, blockedCount } = handleCompleteTasks(visibleSelectedIds);
+        if (completedCount > 0 && blockedCount > 0) {
+          showToast(
+            (lv.batchCompletedPartialToast || "已完成 {count} 项，{blocked} 项因前置任务未完成已跳过")
+              .replace("{count}", String(completedCount))
+              .replace("{blocked}", String(blockedCount)),
+          );
+        } else if (completedCount > 0) {
+          showToast(
+            (lv.batchCompletedToast || "已完成 {count} 项任务").replace(
+              "{count}",
+              String(completedCount),
+            ),
+          );
+        } else {
+          showToast(lv.batchAllBlockedToast || "所选任务均存在未完成的前置任务，已跳过");
+        }
+      } else {
+        for (const id of visibleSelectedIds) handleComplete(id);
+        showToast(
+          (lv.batchCompletedToast || "已完成 {count} 项任务").replace(
+            "{count}",
+            String(visibleSelectedIds.length),
+          ),
+        );
+      }
+      setSelectedIds(new Set());
+      setConfirmingBatchDelete(false);
+    };
+
+    const handleBatchMoveQuadrant = (category: Task["category"]) => {
+      if (!category || visibleSelectedIds.length === 0 || !handleEditTasks) return;
+      const changed = handleEditTasks(visibleSelectedIds, { category });
+      const label = CATEGORY_META[category]?.label || category;
+      showToast(
+        (lv.batchMovedToast || "已将 {count} 项移至「{quadrant}」")
+          .replace("{count}", String(changed || visibleSelectedIds.length))
+          .replace("{quadrant}", label),
+      );
+      setConfirmingBatchDelete(false);
+    };
+
+    const handleBatchSetDue = (preset: BatchDueDatePreset) => {
+      if (visibleSelectedIds.length === 0 || !handleEditTasks) return;
+      const nextDue = computeBatchDueDate(preset, today);
+      const changed = handleEditTasks(visibleSelectedIds, { dueDate: nextDue });
+      if (preset === "clear") {
+        showToast(
+          (lv.batchDueClearedToast || "已清除 {count} 项的到期日").replace(
+            "{count}",
+            String(changed || visibleSelectedIds.length),
+          ),
+        );
+      } else {
+        showToast(
+          (lv.batchDueUpdatedToast || "已更新 {count} 项的到期日").replace(
+            "{count}",
+            String(changed || visibleSelectedIds.length),
+          ),
+        );
+      }
+      setConfirmingBatchDelete(false);
+    };
+
+    const handleBatchDeleteConfirm = () => {
+      if (visibleSelectedIds.length === 0) return;
+      const count = visibleSelectedIds.length;
+      if (handleDeleteTasks) {
+        handleDeleteTasks(visibleSelectedIds);
+      } else {
+        for (const id of visibleSelectedIds) handleDeleteTask(id);
+      }
+      setSelectedIds(new Set());
+      setConfirmingBatchDelete(false);
+      showToast(
+        (lv.batchDeletedToast || "已删除 {count} 项任务").replace("{count}", String(count)),
+      );
+    };
+
     return (
       <div className="animate-fade-in-up rounded-2xl bg-white/90 dark:bg-[#16171B]/90 border border-[#EFEBE4] dark:border-[#282A30] p-6 flex flex-col gap-4 flex-grow overflow-y-auto max-h-[600px] custom-scrollbar select-none shadow-sm relative">
         {/* 筛选与搜索 */}
@@ -213,6 +375,20 @@ export const ListView: React.FC<ListViewProps> = React.memo(
             />
             <span>{lv.starred}</span>
           </button>
+          {/* Batch Mode Toggle Button */}
+          <button
+            type="button"
+            onClick={toggleBatchMode}
+            data-testid="list-batch-toggle"
+            className={`px-3.5 py-2.5 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center gap-1.5 shadow-xs ${
+              batchMode
+                ? "bg-[#F0F5F1] dark:bg-[#1C2820] text-[#4D7C5D] dark:text-[#78C496] border-[#C4D7B2] dark:border-[#2E4A36]"
+                : "bg-white dark:bg-[#202228] text-slate-500 dark:text-slate-400 border-[#EFEBE4] dark:border-[#2E313A] hover:bg-[#FAF8F5] dark:hover:bg-[#282A32]"
+            }`}
+          >
+            <CheckSquare className="w-3.5 h-3.5" />
+            <span>{batchMode ? lv.exitBatch || "退出批量" : lv.batchMode || "批量"}</span>
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -238,20 +414,166 @@ export const ListView: React.FC<ListViewProps> = React.memo(
           </form>
         </div>
 
-        {/* Inline Quick Add Component */}
-        <div className="w-full">
-          <QuickAddTask
-            handleAddTask={(task) => handleAddTask({
-              ...task,
-              project: project.startsWith("project:") ? project.slice(8) : undefined,
-              tags: tagFilter === "all" ? task.tags : [...new Set([...(task.tags || []), tagFilter])],
-            })}
-            defaultCategory={
-              categoryFilter !== "all" ? (categoryFilter as Task["category"]) : undefined
-            }
-            placeholder={lv.addPlaceholder}
-          />
-        </div>
+        {/* Batch Action Bar or Inline Quick Add */}
+        {batchMode ? (
+          <div
+            data-testid="list-batch-bar"
+            className="rounded-xl bg-[#FAF5ED]/95 dark:bg-[#1F2127] border border-[#E6D9C3] dark:border-[#343742] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-xs"
+          >
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={handleToggleSelectAll}
+                disabled={filteredTasks.length === 0}
+                data-testid="list-batch-select-all"
+                className="px-2.5 py-1.5 rounded-lg border border-[#D9CFC0] dark:border-[#444854] bg-white dark:bg-[#262932] text-slate-700 dark:text-slate-200 hover:bg-[#F7F3EC] dark:hover:bg-[#2F333E] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40 transition-colors"
+              >
+                <span
+                  className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
+                    allVisibleSelected
+                      ? "bg-[#4D7C5D] border-[#4D7C5D] text-white"
+                      : "border-slate-300 dark:border-slate-500"
+                  }`}
+                >
+                  {allVisibleSelected && <Check className="w-2.5 h-2.5" />}
+                </span>
+                <span>{lv.selectAll || "全选当前"}</span>
+              </button>
+              <span
+                data-testid="list-batch-count"
+                className="font-bold text-[#7A6A5A] dark:text-slate-300 px-1"
+              >
+                {(lv.selectedCount || "已选 {selected} / {total}")
+                  .replace("{selected}", String(visibleSelectedIds.length))
+                  .replace("{total}", String(filteredTasks.length))}
+              </span>
+              {visibleSelectedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedIds(new Set());
+                    setConfirmingBatchDelete(false);
+                  }}
+                  className="text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 underline cursor-pointer"
+                >
+                  {lv.clearSelection || "清空"}
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {confirmingBatchDelete ? (
+                <>
+                  <span className="font-bold text-[#A34E36] dark:text-[#E06D53]">
+                    {(lv.batchDeleteConfirm || "确认删除 {count} 项？").replace(
+                      "{count}",
+                      String(visibleSelectedIds.length),
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleBatchDeleteConfirm}
+                    data-testid="list-batch-confirm-delete"
+                    className="px-3 py-1.5 rounded-lg bg-[#A34E36] hover:bg-[#8E412C] text-white font-bold cursor-pointer transition-colors"
+                  >
+                    {lv.batchConfirmDelete || "确认删除"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingBatchDelete(false)}
+                    className="px-2.5 py-1.5 rounded-lg border border-[#D9CFC0] dark:border-[#444854] bg-white dark:bg-[#262932] text-slate-600 dark:text-slate-300 hover:bg-[#F7F3EC] dark:hover:bg-[#2F333E] font-bold cursor-pointer transition-colors"
+                  >
+                    {t.common.cancel}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleBatchComplete}
+                    disabled={visibleSelectedIds.length === 0}
+                    data-testid="list-batch-complete"
+                    className="px-3 py-1.5 rounded-lg bg-[#4D7C5D] hover:bg-[#3F684C] text-white font-bold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{lv.batchComplete || "完成"}</span>
+                  </button>
+                  {handleEditTasks && (
+                    <>
+                      <select
+                        aria-label={lv.batchMoveQuadrant || "移至象限"}
+                        data-testid="list-batch-quadrant"
+                        value=""
+                        disabled={visibleSelectedIds.length === 0}
+                        onChange={(e) => {
+                          const value = e.target.value as Task["category"];
+                          if (value) handleBatchMoveQuadrant(value);
+                        }}
+                        className="min-h-8 rounded-lg border border-[#D9CFC0] dark:border-[#444854] bg-white dark:bg-[#262932] px-2.5 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <option value="">{lv.batchMoveQuadrant || "移至象限"}</option>
+                        {PRIORITY_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label={lv.batchSetDue || "改到期日"}
+                        data-testid="list-batch-due"
+                        value=""
+                        disabled={visibleSelectedIds.length === 0}
+                        onChange={(e) => {
+                          const value = e.target.value as BatchDueDatePreset;
+                          if (value) handleBatchSetDue(value);
+                        }}
+                        className="min-h-8 rounded-lg border border-[#D9CFC0] dark:border-[#444854] bg-white dark:bg-[#262932] px-2.5 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <option value="">{lv.batchSetDue || "改到期日"}</option>
+                        <option value="today">{lv.batchDueToday || "今天"}</option>
+                        <option value="tomorrow">{lv.batchDueTomorrow || "明天"}</option>
+                        <option value="next-monday">{lv.batchDueNextMonday || "下周一"}</option>
+                        <option value="clear">{lv.batchDueClear || "清除到期日"}</option>
+                      </select>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingBatchDelete(true)}
+                    disabled={visibleSelectedIds.length === 0}
+                    data-testid="list-batch-delete"
+                    className="px-2.5 py-1.5 rounded-lg border border-[#F0CFC6] dark:border-[#5C3430] bg-[#FCF2F0] dark:bg-[#332022] text-[#A34E36] dark:text-[#E06D53] hover:bg-[#F7E3DE] dark:hover:bg-[#43282B] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{lv.batchDelete || "删除"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={exitBatchMode}
+                    title={lv.exitBatch || "退出批量"}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-white/70 dark:hover:bg-[#2B2E38] cursor-pointer transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="w-full">
+            <QuickAddTask
+              handleAddTask={(task) => handleAddTask({
+                ...task,
+                project: project.startsWith("project:") ? project.slice(8) : undefined,
+                tags: tagFilter === "all" ? task.tags : [...new Set([...(task.tags || []), tagFilter])],
+              })}
+              defaultCategory={
+                categoryFilter !== "all" ? (categoryFilter as Task["category"]) : undefined
+              }
+              placeholder={lv.addPlaceholder}
+            />
+          </div>
+        )}
 
         {/* 列表渲染 */}
         {filteredTasks.length > 0 ? (
@@ -266,47 +588,77 @@ export const ListView: React.FC<ListViewProps> = React.memo(
                 task.estimatedPomodoros,
               );
 
+              const isSelected = batchMode && visibleSelectedSet.has(task.id);
+
               return (
                 <div
                   key={task.id}
-                  className={`rounded-xl bg-white/80 dark:bg-[#1A1C22]/80 border border-[#EFEBE4]/80 dark:border-[#282A30] shadow-paper hover:border-[#C4D7B2] dark:hover:border-[#3E5244] hover:bg-white dark:hover:bg-[#22242B] hover:shadow-xs transition-all duration-200 group relative [content-visibility:auto] [contain-intrinsic-size:0_96px] ${
+                  data-testid={`list-task-row-${task.id}`}
+                  onClick={batchMode ? () => toggleSelectTask(task.id) : undefined}
+                  className={`rounded-xl border shadow-paper transition-all duration-200 group relative [content-visibility:auto] [contain-intrinsic-size:0_96px] ${
+                    isSelected
+                      ? "bg-[#F3F8F4] dark:bg-[#1C2720] border-[#8FB89D] dark:border-[#3D6E4C] shadow-xs"
+                      : "bg-white/80 dark:bg-[#1A1C22]/80 border-[#EFEBE4]/80 dark:border-[#282A30] hover:border-[#C4D7B2] dark:hover:border-[#3E5244] hover:bg-white dark:hover:bg-[#22242B] hover:shadow-xs"
+                  } ${batchMode ? "cursor-pointer" : ""} ${
                     isFocusing ? "ring-2 ring-red-400/70 dark:ring-red-400/50 shadow-md" : ""
                   }`}
                 >
                   <div className="px-4 py-2.5 flex justify-between items-center gap-3">
                     <div className="flex items-center gap-3 min-w-0 flex-grow">
-                      <button
-                        onClick={() => {
-                          if (task.dependsOn && task.dependsOn.length > 0) {
-                            const pending = task.dependsOn.filter((depId) =>
-                              tasks.some((t) => t.id === depId),
-                            );
-                            if (pending.length > 0) {
-                              const names = pending
-                                .map((id) => tasks.find((t) => t.id === id)?.title)
-                                .filter(Boolean)
-                                .join("、");
-                              showToast(`${tc.dependsBlocked}${names ? "：" + names : ""}`);
-                              return;
-                            }
-                          }
-                          handleCompleteWithAnimation(task.id);
-                        }}
-                        title={tc.complete}
-                        className={`w-5 h-5 rounded-full border border-slate-300 dark:border-slate-600 hover:border-[#4D7C5D] dark:hover:border-[#78C496] hover:bg-[#F0F5F1] dark:hover:bg-[#1F2C23] flex items-center justify-center transition-all flex-shrink-0 group/btn cursor-pointer ${
-                          isCompleting
-                            ? "border-[#4D7C5D] dark:border-[#78C496] bg-[#F0F5F1] dark:bg-[#1F2C23]"
-                            : ""
-                        }`}
-                      >
-                        <Check
-                          className={`w-3 h-3 text-[#4D7C5D] dark:text-[#78C496] transition-opacity ${
-                            isCompleting
-                              ? "opacity-100 scale-110"
-                              : "opacity-60 group-hover/btn:opacity-100"
+                      {batchMode ? (
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            toggleSelectTask(task.id);
+                          }}
+                          aria-label={(lv.selectTaskAria || "选择任务「{title}」").replace(
+                            "{title}",
+                            task.title,
+                          )}
+                          aria-pressed={isSelected}
+                          className={`w-5 h-5 rounded-md border flex items-center justify-center transition-all flex-shrink-0 cursor-pointer ${
+                            isSelected
+                              ? "border-[#4D7C5D] bg-[#4D7C5D] text-white"
+                              : "border-slate-300 dark:border-slate-600 bg-white dark:bg-[#202228] hover:border-[#4D7C5D] dark:hover:border-[#78C496]"
                           }`}
-                        />
-                      </button>
+                        >
+                          {isSelected && <Check className="w-3.5 h-3.5" />}
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => {
+                            if (task.dependsOn && task.dependsOn.length > 0) {
+                              const pending = task.dependsOn.filter((depId) =>
+                                tasks.some((t) => t.id === depId),
+                              );
+                              if (pending.length > 0) {
+                                const names = pending
+                                  .map((id) => tasks.find((t) => t.id === id)?.title)
+                                  .filter(Boolean)
+                                  .join("、");
+                                showToast(`${tc.dependsBlocked}${names ? "：" + names : ""}`);
+                                return;
+                              }
+                            }
+                            handleCompleteWithAnimation(task.id);
+                          }}
+                          title={tc.complete}
+                          className={`w-5 h-5 rounded-full border border-slate-300 dark:border-slate-600 hover:border-[#4D7C5D] dark:hover:border-[#78C496] hover:bg-[#F0F5F1] dark:hover:bg-[#1F2C23] flex items-center justify-center transition-all flex-shrink-0 group/btn cursor-pointer ${
+                            isCompleting
+                              ? "border-[#4D7C5D] dark:border-[#78C496] bg-[#F0F5F1] dark:bg-[#1F2C23]"
+                              : ""
+                          }`}
+                        >
+                          <Check
+                            className={`w-3 h-3 text-[#4D7C5D] dark:text-[#78C496] transition-opacity ${
+                              isCompleting
+                                ? "opacity-100 scale-110"
+                                : "opacity-60 group-hover/btn:opacity-100"
+                            }`}
+                          />
+                        </button>
+                      )}
                       <div className="min-w-0 flex-grow">
                         <div className="flex items-center gap-2 min-w-0">
                           {task.isPinned && (
@@ -315,10 +667,12 @@ export const ListView: React.FC<ListViewProps> = React.memo(
                             </span>
                           )}
                           <h4
-                            className={`text-xs font-bold text-slate-800 dark:text-slate-100 truncate leading-snug cursor-pointer hover:underline ${
-                              isCompleting ? "pencil-strike-through" : ""
-                            }`}
-                            onClick={() => onTaskClick?.(task)}
+                            className={`text-xs font-bold text-slate-800 dark:text-slate-100 truncate leading-snug cursor-pointer ${
+                              batchMode ? "" : "hover:underline"
+                            } ${isCompleting ? "pencil-strike-through" : ""}`}
+                            onClick={() => {
+                              if (!batchMode) onTaskClick?.(task);
+                            }}
                           >
                             {task.title}
                           </h4>
@@ -460,7 +814,8 @@ export const ListView: React.FC<ListViewProps> = React.memo(
                       </div>
                     </div>
 
-                    {/* Hover-reveal actions panel */}
+                    {/* Hover-reveal actions panel (hidden in batch mode to prevent accidental single-item edits) */}
+                    {!batchMode && (
                     <div className="flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-all duration-200 flex-shrink-0">
                       {/* Pin button */}
                       <button
@@ -529,6 +884,7 @@ export const ListView: React.FC<ListViewProps> = React.memo(
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
+                    )}
                   </div>
 
                   {/* 展开的备注编辑区 */}

@@ -12,6 +12,7 @@ import { taskRepository } from "../data/repositories";
 import { syncEngine } from "../utils/sync/engine";
 import { dismissJournalTodo, restoreJournalTodo } from "../utils/journalTodoLink";
 import { completeTask, undoTaskCompletion, type TaskCompletion } from "../utils/taskCompletion";
+import { completeTaskBatch, editTaskBatch } from "../utils/taskBatch";
 
 function createInitialTasks(): Task[] {
   const today = getLocalDateString();
@@ -150,6 +151,29 @@ export function useTasks() {
       saveAll(updatedTasks, nextCompleted);
 
       if (shouldSync) syncState(id, "complete", JSON.stringify(completion));
+    },
+    [tasks, completedTasks, saveAll, syncState],
+  );
+
+  const handleCompleteTasks = useCallback(
+    (ids: string[], shouldSync: boolean = true) => {
+      if (ids.length === 0) return { completedCount: 0, blockedCount: 0 };
+      const { nextTasks, nextCompleted, completions, blockedIds } = completeTaskBatch(
+        ids,
+        tasks,
+        completedTasks,
+      );
+      if (completions.length > 0) {
+        setTasks(nextTasks);
+        setCompletedTasks(nextCompleted);
+        saveAll(nextTasks, nextCompleted);
+        if (shouldSync) {
+          for (const item of completions) {
+            syncState(item.id, "complete", JSON.stringify(item.completion));
+          }
+        }
+      }
+      return { completedCount: completions.length, blockedCount: blockedIds.length };
     },
     [tasks, completedTasks, saveAll, syncState],
   );
@@ -428,6 +452,31 @@ export function useTasks() {
     [saveTasks, saveCompleted, syncState],
   );
 
+  const handleEditTasks = useCallback(
+    (ids: string[], updates: Partial<Task>) => {
+      if (ids.length === 0) return 0;
+      let changedCount = 0;
+      let published = false;
+      setTasks((prev) => {
+        const { nextTasks, changes } = editTaskBatch(ids, updates, prev);
+        changedCount = changes.length;
+        if (changes.length === 0) return prev;
+        if (!published) {
+          published = true;
+          void saveTasks(nextTasks);
+          queueMicrotask(() => {
+            for (const item of changes) {
+              void syncState(item.id, "task_edit", item.encoded);
+            }
+          });
+        }
+        return nextTasks;
+      });
+      return changedCount;
+    },
+    [saveTasks, syncState],
+  );
+
   const handleSaveNotes = useCallback(
     (id: string, notes: string) => {
       handleEditTask(id, { notes: notes || undefined });
@@ -498,6 +547,7 @@ export function useTasks() {
     replaceStoredTasks,
     progressPercentage,
     handleComplete,
+    handleCompleteTasks,
     handleUndoComplete,
     handleToggleFavorite,
     handleTogglePin,
@@ -513,6 +563,7 @@ export function useTasks() {
     handleSnooze,
     handleAddTask,
     handleEditTask,
+    handleEditTasks,
     handleSaveNotes,
     handleUpdateTags,
     resetTasks,
