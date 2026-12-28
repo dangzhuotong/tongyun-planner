@@ -550,7 +550,55 @@ function AppBody() {
   }, [aiPreviewTasks, handleAddTask, setAiPreviewTasks, setAiInputText, setAiInputMessage]);
 
   // ============ Celebration on Complete ============
+  const triggerCelebration = useCallback(() => {
+    if (customizationHook.customizationConfig.enableCelebration === false) return;
+    const fixedPool =
+      locale === "en"
+        ? [
+            "You're amazing! 🎉",
+            "Nailed it! 💪",
+            "Perfect! ✨",
+            "On fire! 🚀",
+            "Task destroyer! 🏆",
+            "Unstoppable! 😎",
+            "What a day! ☀️",
+            "Have a cookie! 🍪",
+            "Brilliant! 🔥",
+            "Flawless! ⭐",
+          ]
+        : [
+            "你真牛逼！🎉",
+            "太强了吧！💪",
+            "完美收官！✨",
+            "效率爆表！🚀",
+            "任务终结者！🏆",
+            "无敌是多么寂寞！😎",
+            "今天也是元气满满的一天！☀️",
+            "你值得一朵小红花 🌸",
+            "帅呆了！🔥",
+            "行云流水！⭐",
+          ];
+    let aiPool: string[] = [];
+    try {
+      const stored = localStorage.getItem("tongyun_ai_praise");
+      if (stored) aiPool = safeJsonParse(stored, []);
+    } catch {
+      /* ignore parse error */
+    }
+    const pool = [...fixedPool, ...aiPool];
+    setCelebrationMessage(pool[Math.floor(Math.random() * pool.length)]);
+  }, [customizationHook.customizationConfig.enableCelebration, locale, setCelebrationMessage]);
+
   const originalHandleComplete = tasksHook.handleComplete;
+  const originalHandleCompleteTasks = tasksHook.handleCompleteTasks;
+  const wrappedHandleCompleteTasks = useCallback(
+    (ids: string[]) => {
+      const result = originalHandleCompleteTasks(ids);
+      if (result.completedCount > 0) triggerCelebration();
+      return result;
+    },
+    [originalHandleCompleteTasks, triggerCelebration],
+  );
   const wrappedHandleComplete = useCallback(
     (id: string) => {
       originalHandleComplete(id);
@@ -618,6 +666,20 @@ function AppBody() {
       }, 5000);
     },
     [tasks, completedTasks, handleDeleteTask, pomodoroTaskId, setPomodoroTaskId, setPomodoroTaskTitle],
+  );
+
+  const originalHandleDeleteTasks = tasksHook.handleDeleteTasks;
+  const wrappedHandleDeleteTasks = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      audioEngine.playPaperSwipeSound();
+      originalHandleDeleteTasks(ids);
+      if (pomodoroTaskId && ids.includes(pomodoroTaskId)) {
+        setPomodoroTaskId(null);
+        setPomodoroTaskTitle(null);
+      }
+    },
+    [originalHandleDeleteTasks, pomodoroTaskId, setPomodoroTaskId, setPomodoroTaskTitle],
   );
 
   const wrappedHandleEditTask = useCallback(
@@ -1172,7 +1234,10 @@ function AppBody() {
           journal={journal}
           progressPercentage={tasksHook.progressPercentage}
           wrappedHandleComplete={wrappedHandleComplete}
+          wrappedHandleCompleteTasks={wrappedHandleCompleteTasks}
+          handleEditTasks={tasksHook.handleEditTasks}
           handleDeleteTask={wrappedHandleDeleteTask}
+          handleDeleteTasks={wrappedHandleDeleteTasks}
           handleTaskClick={tasksHook.handleTaskClick}
           handleCloseDetail={tasksHook.handleCloseDetail}
           handleToggleSubtask={tasksHook.handleToggleSubtask}
@@ -1365,7 +1430,10 @@ interface MainLayoutProps {
   journal: JournalEntry[];
   progressPercentage: number;
   wrappedHandleComplete: (id: string) => void;
+  wrappedHandleCompleteTasks: (ids: string[]) => { completedCount: number; blockedCount: number };
+  handleEditTasks: (ids: string[], updates: Partial<Task>) => number;
   handleDeleteTask: (id: string) => void;
+  handleDeleteTasks: (ids: string[]) => void;
   handleTaskClick: (task: Task) => void;
   handleCloseDetail: () => void;
   handleToggleSubtask: (taskId: string, subtaskId: string) => void;
@@ -1428,7 +1496,10 @@ const MainLayout = React.memo(function MainLayout({
   journal,
   progressPercentage,
   wrappedHandleComplete,
+  wrappedHandleCompleteTasks,
+  handleEditTasks,
   handleDeleteTask,
+  handleDeleteTasks,
   handleTaskClick,
   handleCloseDetail,
   handleToggleSubtask,
@@ -1792,7 +1863,10 @@ const MainLayout = React.memo(function MainLayout({
             tagFilter={aiHook.tagFilter}
             setTagFilter={aiHook.setTagFilter}
             handleComplete={wrappedHandleComplete}
+            handleCompleteTasks={wrappedHandleCompleteTasks}
+            handleEditTasks={handleEditTasks}
             handleDeleteTask={handleDeleteTask}
+            handleDeleteTasks={handleDeleteTasks}
             expandedNoteId={expandedNoteId}
             setExpandedNoteId={setExpandedNoteId}
             editingNotes={editingNotes}
