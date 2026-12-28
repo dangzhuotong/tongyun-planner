@@ -968,17 +968,20 @@ export function JournalView({
   return (
     <div className="flex flex-col gap-2 h-full min-h-0">
       {/* 顶部：日期滑条 + 工具 */}
-      <header className="flex items-center gap-3 flex-shrink-0 max-[900px]:flex-wrap max-[900px]:gap-2">
+      <header
+        data-testid="journal-date-header"
+        className="flex items-center gap-2 flex-shrink-0 max-[900px]:flex-wrap"
+      >
         <button
           onClick={() => onToggleAddTodo(!addTodoEnabled)}
-          className={`flex items-center gap-1.5 flex-shrink-0 whitespace-nowrap text-[11px] font-bold rounded-xl px-3 py-1.5 cursor-pointer transition-colors border ${
+          className={`flex items-center gap-1.5 flex-shrink-0 whitespace-nowrap text-[11px] font-bold rounded-xl px-2 py-1.5 cursor-pointer transition-colors border ${
             addTodoEnabled
               ? "text-white bg-[#4D7C5D] hover:bg-[#3F684C] border-[#4D7C5D]"
               : "text-[#4D7C5D] bg-[#F0F5F1] hover:bg-[#E4EEE6] border border-[#C4D7B2] dark:border-[#2D3A31] dark:text-[#78C496] dark:bg-[#1E2620] dark:hover:bg-[#253328]"
           }`}
           title={j.addTodoHint || "开启后，每一天的日记都会加入当日待办"}
         >
-          <ListChecks className="w-3.5 h-3.5" />
+          <ListChecks className="w-3.5 h-3.5 max-[1100px]:hidden" />
           {addTodoEnabled ? "✓ " : ""}
           {j.addTodo}
         </button>
@@ -986,16 +989,17 @@ export function JournalView({
         <button
           type="button"
           onClick={() => setShowMoodCanvas(true)}
-          className="flex items-center gap-1.5 flex-shrink-0 whitespace-nowrap text-[11px] font-bold rounded-xl px-3 py-1.5 cursor-pointer transition-colors border border-[#DEEAE2] dark:border-[#2D3A31] text-[#4D7C5D] dark:text-[#78C496] bg-[#F0F5F1] dark:bg-[#1E2620] hover:bg-[#E4EEE6] dark:hover:bg-[#253328]"
+          className="flex items-center gap-1.5 flex-shrink-0 whitespace-nowrap text-[11px] font-bold rounded-xl px-2 py-1.5 cursor-pointer transition-colors border border-[#DEEAE2] dark:border-[#2D3A31] text-[#4D7C5D] dark:text-[#78C496] bg-[#F0F5F1] dark:bg-[#1E2620] hover:bg-[#E4EEE6] dark:hover:bg-[#253328]"
           title="查看年度情绪像素色块画卷 (Year in Pixels)"
         >
-          <Sparkles className="w-3.5 h-3.5" />
+          <Sparkles className="w-3.5 h-3.5 max-[1100px]:hidden" />
           <span>情绪画卷</span>
         </button>
 
         <div
           ref={stripRef}
-          className="flex-1 min-w-0 overflow-x-auto custom-scrollbar flex items-center gap-1.5 pb-1 max-[900px]:order-last max-[900px]:basis-full"
+          data-testid="journal-date-strip"
+          className="flex-1 min-w-0 overflow-x-auto overflow-y-hidden custom-scrollbar flex items-stretch gap-1 pb-1 max-[900px]:order-last max-[900px]:basis-full"
         >
           <button
             type="button"
@@ -1010,7 +1014,7 @@ export function JournalView({
               type="button"
               ref={activeDateRef}
               onClick={() => {}}
-              className="flex-shrink-0 flex flex-col items-center px-2.5 py-1 rounded-xl bg-[#4D7C5D] text-white border border-[#4D7C5D]"
+              className="flex-shrink-0 flex flex-col justify-center items-center gap-0.5 min-h-[46px] px-1.5 py-1 rounded-xl bg-[#4D7C5D] text-white border border-[#4D7C5D]"
               title={currentDate}
             >
               <span className="text-[11px] font-bold leading-none">
@@ -1033,7 +1037,7 @@ export function JournalView({
                 key={ds}
                 ref={active ? activeDateRef : undefined}
                 onClick={() => navigateToDate(ds)}
-                className={`flex-shrink-0 flex flex-col items-center px-2.5 py-1 rounded-xl transition-colors cursor-pointer border ${
+                className={`flex-shrink-0 flex flex-col justify-center items-center gap-0.5 min-h-[46px] min-w-[44px] px-1.5 py-1 rounded-xl transition-colors cursor-pointer border ${
                   active
                     ? "bg-[#4D7C5D] text-white border-[#4D7C5D]"
                     : has
@@ -1042,17 +1046,22 @@ export function JournalView({
                 }`}
                 title={ds}
               >
-                <span className="text-[11px] font-bold leading-none">
+                <span className="block shrink-0 whitespace-nowrap text-[11px] font-bold !leading-[16px]">
                   {m}/{d}
                 </span>
-                <span className="text-[9px] mt-0.5 leading-none">{wd}</span>
-                {entry?.mood ? (
-                  <span className="text-[10px] mt-0.5 leading-none">{entry.mood}</span>
-                ) : has ? (
-                  <span
-                    className={`w-1 h-1 rounded-full mt-1 ${active ? "bg-white" : "bg-[#C4D7B2] dark:bg-[#78C496]"}`}
-                  />
-                ) : null}
+                <span className="flex shrink-0 items-center justify-center gap-1 h-[16px]">
+                  <span className="block text-[10px] !leading-[16px]">{wd}</span>
+                  {entry?.mood ? (
+                    <span className="flex shrink-0 items-center justify-center text-[12px] !leading-[16px]">
+                      {entry.mood}
+                    </span>
+                  ) : has ? (
+                    <span
+                      data-testid="journal-date-dot"
+                      className={`block shrink-0 w-1.5 h-1.5 rounded-full ${active ? "bg-white" : "bg-[#4D7C5D] dark:bg-[#78C496]"}`}
+                    />
+                  ) : null}
+                </span>
               </button>
             );
           })}
@@ -1066,14 +1075,16 @@ export function JournalView({
           </button>
         </div>
 
-        <div className="ml-auto flex items-center gap-2 flex-shrink-0 relative max-[900px]:gap-1 max-[480px]:ml-0 max-[480px]:w-full">
+        <div className="ml-auto flex items-center gap-1 flex-shrink-0 relative max-[480px]:ml-0 max-[480px]:w-full">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+            <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={j.search}
-              className="w-36 max-[900px]:w-28 bg-white dark:bg-[#16171B] border border-[#EFEBE4] dark:border-[#282A30] pl-8 pr-10 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-[#4D7C5D] dark:focus:border-[#78C496]"
+              placeholder={locale === "zh-CN" ? "搜索日记" : j.search}
+              aria-label={j.search}
+              title={j.search}
+              className={`w-[112px] bg-white dark:bg-[#16171B] border border-[#EFEBE4] dark:border-[#282A30] pl-7 ${search.trim() ? "!w-[144px] pr-10" : "pr-2"} py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-[#4D7C5D] dark:focus:border-[#78C496]`}
             />
             {search.trim() && (
               <>
