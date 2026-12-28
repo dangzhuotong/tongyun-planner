@@ -577,17 +577,75 @@ export function JournalView({
   const isFuture = currentDate > today;
   const isToday = currentDate === today;
 
-  // 编辑器主体（纯文字书写，无 Markdown 噪声）
+  // 编辑器主体（纯文字书写，无 Markdown 噪声；工具合并单行，让出最大写作区）
   const editorInner = (
     <>
-      <div className="flex items-center gap-2 flex-wrap">
+      <div className="flex items-center gap-1.5 flex-wrap flex-shrink-0" data-testid="journal-toolbar">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={handleFileChosen}
+        />
+        <button
+          type="button"
+          onClick={handlePickImage}
+          className="flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-lg border border-[#EFEBE4] text-slate-500 hover:text-[#4D7C5D] hover:border-[#4D7C5D] hover:bg-[#F0F5F1] cursor-pointer transition-colors dark:border-[#3A3A3A] dark:text-slate-400 dark:hover:text-[#6FAD84] dark:hover:border-[#6FAD84] dark:hover:bg-[#232924]"
+          title={j.addImage}
+        >
+          <Camera className="w-3 h-3" />
+          {j.addImage}
+        </button>
+        <button
+          type="button"
+          onClick={handleCycleTape}
+          className="flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-lg border border-[#EFEBE4] text-slate-500 hover:text-[#8B6E3C] hover:border-[#8B6E3C] hover:bg-[#FAF7F0] cursor-pointer transition-colors dark:border-[#3A3A3A] dark:text-slate-400 dark:hover:text-[#CBB182] dark:hover:border-[#CBB182] dark:hover:bg-[#282520]"
+          title="切换和纸胶带风格"
+        >
+          <Bookmark className="w-3 h-3" />
+          胶带: {selected?.washiTape || "青竹"}
+        </button>
+        <button
+          type="button"
+          onClick={handleCycleStamp}
+          className="flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-lg border border-[#EFEBE4] text-slate-500 hover:text-[#A33A2C] hover:border-[#A33A2C] hover:bg-[#FDF2F0] cursor-pointer transition-colors dark:border-[#3A3A3A] dark:text-slate-400 dark:hover:text-[#E57373] dark:hover:border-[#E57373] dark:hover:bg-[#2C1E20]"
+          title="加盖复古印章"
+        >
+          <span className="font-serif font-bold text-[9px]">印</span>
+          {selected?.stamp ? `印章: ${selected.stamp}` : "盖章"}
+        </button>
+        <select
+          value=""
+          aria-label={locale === "en" ? "Journal template" : "日记模板"}
+          title={locale === "en" ? "Journal template" : "插入日记模板"}
+          className="text-[11px] font-semibold px-2 py-1 rounded-lg border border-[#EFEBE4] dark:border-[#3A3A3A] bg-transparent text-slate-600 dark:text-slate-300 hover:border-[#4D7C5D] dark:hover:border-[#6FAD84] cursor-pointer transition-colors"
+          onChange={(event) => {
+            const template = JOURNAL_TEMPLATES.find((item) => item.id === event.target.value);
+            if (!template?.content) return;
+            const current = draftContentRef.current;
+            const next = current.trim() ? `${current.trimEnd()}\n\n${template.content}` : template.content;
+            setDraftContent(next);
+            draftContentRef.current = next;
+            commit({ content: next, templateId: template.id });
+          }}
+        >
+          <option value="" disabled>
+            {locale === "en" ? "Insert template" : "插入模板"}
+          </option>
+          {JOURNAL_TEMPLATES.filter((item) => item.content).map((item) => (
+            <option value={item.id} key={item.id}>
+              {item.name}
+            </option>
+          ))}
+        </select>
         <button
           type="button"
           onClick={() => setShowPostcardModal(true)}
-          className="flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg text-[#8B6E3C] dark:text-[#D4A373] bg-[#FAF3E0] dark:bg-[#2D281E] border border-[#EFE2C5] dark:border-[#423825] hover:bg-[#F3E9CD] dark:hover:bg-[#383124] cursor-pointer transition-colors shadow-2xs"
+          className="flex items-center gap-1 text-[11px] font-bold px-2 py-1 rounded-lg text-[#8B6E3C] dark:text-[#D4A373] bg-[#FAF3E0] dark:bg-[#2D281E] border border-[#EFE2C5] dark:border-[#423825] hover:bg-[#F3E9CD] dark:hover:bg-[#383124] cursor-pointer transition-colors shadow-2xs"
           title="生成今日手账明信片并导出分享"
         >
-          <Camera className="w-3.5 h-3.5" />
+          <Camera className="w-3 h-3" />
           <span>生成明信片</span>
         </button>
 
@@ -638,7 +696,7 @@ export function JournalView({
       {showPrompt && (
         <div className="rounded-lg bg-[#FAF7F0] dark:bg-[#23252B] border border-[#EFE8D8] dark:border-[#383A42] text-xs shadow-sm overflow-hidden flex-shrink-0">
           {/* 紧凑条头部 */}
-          <div className="flex items-center gap-1.5 px-2.5 py-1.5">
+          <div className="flex items-center gap-1.5 px-2.5 py-1">
             <Lightbulb className="w-3 h-3 text-[#D4A373] flex-shrink-0" />
             <span className="font-bold text-[#8B6E3C] dark:text-[#CBB182] text-[10px] flex-shrink-0">
               走心微问
@@ -691,55 +749,7 @@ export function JournalView({
         </div>
       )}
 
-      <div className="flex items-center gap-2 flex-wrap">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={handleFileChosen}
-        />
-        <button
-          onClick={handlePickImage}
-          className="flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1.5 rounded-lg border border-[#EFEBE4] text-slate-500 hover:text-[#4D7C5D] hover:border-[#4D7C5D] hover:bg-[#F0F5F1] cursor-pointer transition-colors dark:border-[#3A3A3A] dark:text-slate-400 dark:hover:text-[#6FAD84] dark:hover:border-[#6FAD84] dark:hover:bg-[#232924]"
-          title={j.addImage}
-        >
-          <Camera className="w-3 h-3" />
-          {j.addImage}
-        </button>
-        <button
-          onClick={handleCycleTape}
-          className="flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1.5 rounded-lg border border-[#EFEBE4] text-slate-500 hover:text-[#8B6E3C] hover:border-[#8B6E3C] hover:bg-[#FAF7F0] cursor-pointer transition-colors dark:border-[#3A3A3A] dark:text-slate-400 dark:hover:text-[#CBB182] dark:hover:border-[#CBB182] dark:hover:bg-[#282520]"
-          title="切换和纸胶带风格"
-        >
-          <Bookmark className="w-3 h-3" />
-          胶带: {selected?.washiTape || "青竹"}
-        </button>
-        <button
-          onClick={handleCycleStamp}
-          className="flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1.5 rounded-lg border border-[#EFEBE4] text-slate-500 hover:text-[#A33A2C] hover:border-[#A33A2C] hover:bg-[#FDF2F0] cursor-pointer transition-colors dark:border-[#3A3A3A] dark:text-slate-400 dark:hover:text-[#E57373] dark:hover:border-[#E57373] dark:hover:bg-[#2C1E20]"
-          title="加盖复古印章"
-        >
-          <span className="font-serif font-bold text-[9px]">印</span>
-          {selected?.stamp ? `印章: ${selected.stamp}` : "盖章"}
-        </button>
-      </div>
 
-      <label className="flex items-center gap-2 mb-2 text-xs text-slate-600 dark:text-slate-300">
-        {locale === "en" ? "Journal template" : "日记模板"}
-        <select value="" className="px-2 py-1 rounded-lg border border-[#EFEBE4] dark:border-[#3A3A3A] bg-transparent" onChange={(event) => {
-          const template = JOURNAL_TEMPLATES.find((item) => item.id === event.target.value);
-          if (!template?.content) return;
-          const current = draftContentRef.current;
-          const next = current.trim() ? `${current.trimEnd()}\n\n${template.content}` : template.content;
-          setDraftContent(next);
-          draftContentRef.current = next;
-          commit({ content: next, templateId: template.id });
-        }}>
-          <option value="" disabled>{locale === "en" ? "Insert template" : "插入模板"}</option>
-          {JOURNAL_TEMPLATES.filter((item) => item.content).map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
-        </select>
-      </label>
 
       <textarea
         ref={textareaRef}
@@ -748,7 +758,7 @@ export function JournalView({
         onBlur={flushDraft}
         onPaste={handleImagePaste}
         placeholder={j.diaryPlaceholder || "写点什么，记下今天…"}
-        className="flex-grow min-h-[10rem] w-full resize-none rounded-xl text-[15px] text-slate-700 dark:text-slate-200 font-serif focus:outline-none custom-scrollbar bg-transparent border-transparent"
+        className="flex-grow min-h-[12rem] w-full resize-none rounded-xl text-[15px] text-slate-700 dark:text-slate-200 font-serif focus:outline-none custom-scrollbar bg-transparent border-transparent"
         style={{
           padding: "6px 16px 16px 16px",
           lineHeight: "32px",
@@ -857,7 +867,7 @@ export function JournalView({
   );
 
   return (
-    <div className="flex flex-col gap-3 h-full min-h-0">
+    <div className="flex flex-col gap-2 h-full min-h-0">
       {/* 顶部：日期滑条 + 工具 */}
       <header className="flex items-center gap-3 flex-shrink-0">
         <button
@@ -1061,7 +1071,7 @@ export function JournalView({
             <div className="absolute left-0 top-0 bottom-0 w-2 bg-gradient-to-b from-[#EFE7D6] via-[#E7DCC6] to-[#EFE7D6] dark:from-[#25272D] dark:via-[#1F2025] dark:to-[#25272D]" />
             <div className="absolute left-2 top-0 bottom-0 w-px bg-[#D9CDB4]/70 dark:bg-[#383A42]" />
             {/* 和纸胶带与复古印章装饰 */}
-            <div className="absolute top-1 right-12 z-10 -rotate-2 pointer-events-none opacity-85">
+            <div className="absolute -top-2 right-10 z-10 -rotate-1 pointer-events-none opacity-85">
               <WashiTape type={selected?.washiTape || "bamboo"} width="110px" />
             </div>
             {selected?.stamp && (
@@ -1071,63 +1081,66 @@ export function JournalView({
             )}
             <div
               key={`page-${currentDate}-${flipTick}`}
-              className="pl-6 pr-5 py-4 flex flex-col gap-2 h-full min-h-0 animate-fade-in-up"
+              className="pl-6 pr-5 py-3 flex flex-col gap-1.5 h-full min-h-0 animate-fade-in-up"
             >
-              {/* 页眉：大日期 + 翻页 */}
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => shiftDate(-1)}
-                  className="w-8 h-8 flex items-center justify-center rounded-lg border border-[#E5D9C2] dark:border-[#383A42] text-[#8B6E3C] dark:text-[#CBB182] hover:bg-[#F3ECDF] dark:hover:bg-[#282A30] cursor-pointer transition-colors"
-                  title={j.prevDay || "前一天"}
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <div className="flex-grow text-center">
-                  <div className="text-2xl font-bold text-[#5A4A33] dark:text-[#EADFC9] font-serif tracking-tight">
-                    {headerDate.big}
-                  </div>
-                  <div className="text-[10px] text-[#9A8866] dark:text-[#A89878] mt-0.5">
-                    {headerDate.small}
-                  </div>
-                </div>
-                <button
-                  onClick={() => shiftDate(1)}
-                  className="w-8 h-8 flex items-center justify-center rounded-lg border border-[#E5D9C2] dark:border-[#383A42] text-[#8B6E3C] dark:text-[#CBB182] hover:bg-[#F3ECDF] dark:hover:bg-[#282A30] cursor-pointer transition-colors"
-                  title={j.prevDay || "后一天"}
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="flex items-center justify-center gap-2 -mt-1">
-                {!isToday && (
+              {/* 页眉：日期翻页 + 心情同行紧凑排布，释放正文写作空间 */}
+              <div className="flex items-center justify-between gap-2 flex-wrap flex-shrink-0 pb-1 border-b border-[#F0E8D8]/80 dark:border-[#2D2F36]">
+                <div className="flex items-center gap-2 min-w-0">
                   <button
-                    onClick={goToday}
-                    className="text-[10px] px-2 py-0.5 rounded-full bg-[#F0F5F1] dark:bg-[#1F2C23] text-[#4D7C5D] dark:text-[#78C496] hover:bg-[#E4EEE6] dark:hover:bg-[#283C2D] cursor-pointer border border-[#C4D7B2] dark:border-[#2D4534]"
+                    type="button"
+                    onClick={() => shiftDate(-1)}
+                    className="w-7 h-7 flex items-center justify-center rounded-lg border border-[#E5D9C2] dark:border-[#383A42] text-[#8B6E3C] dark:text-[#CBB182] hover:bg-[#F3ECDF] dark:hover:bg-[#282A30] cursor-pointer transition-colors flex-shrink-0"
+                    title={j.prevDay || "前一天"}
                   >
-                    {j.goToday}
+                    <ChevronLeft className="w-3.5 h-3.5" />
                   </button>
-                )}
-                {isFuture && <span className="text-[10px] text-slate-400">· {j.futureDay}</span>}
-                {/* 今日心情：与「回到今天」同行，省一行 */}
-                <span className="mx-1 text-[#E5D9C2] dark:text-[#383A42]">|</span>
-                {JOURNAL_MOODS.map((m) => {
-                  const active = selected?.mood === m.emoji;
-                  return (
+                  <div className="flex items-baseline gap-2 min-w-0">
+                    <span className="text-xl font-bold text-[#5A4A33] dark:text-[#EADFC9] font-serif tracking-tight whitespace-nowrap">
+                      {headerDate.big}
+                    </span>
+                    <span className="text-[11px] text-[#9A8866] dark:text-[#A89878] truncate">
+                      {headerDate.small}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => shiftDate(1)}
+                    className="w-7 h-7 flex items-center justify-center rounded-lg border border-[#E5D9C2] dark:border-[#383A42] text-[#8B6E3C] dark:text-[#CBB182] hover:bg-[#F3ECDF] dark:hover:bg-[#282A30] cursor-pointer transition-colors flex-shrink-0"
+                    title={j.nextDay || "后一天"}
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  {!isToday && (
                     <button
-                      key={m.emoji}
                       type="button"
-                      onClick={() => handleMoodPick(m.emoji)}
-                      title={m.label}
-                      className={`w-7 h-7 flex items-center justify-center rounded-full text-sm transition-all cursor-pointer border ${
-                        active
-                          ? "bg-[#F0F5F1] dark:bg-[#1F2C23] border-[#4D7C5D] dark:border-[#78C496] scale-110 shadow-sm"
-                          : "bg-transparent border-transparent hover:bg-[#F3ECDF]/80 dark:hover:bg-[#282A30] opacity-60 hover:opacity-100"
-                      }`}
+                      onClick={goToday}
+                      className="text-[10px] px-2 py-0.5 rounded-full bg-[#F0F5F1] dark:bg-[#1F2C23] text-[#4D7C5D] dark:text-[#78C496] hover:bg-[#E4EEE6] dark:hover:bg-[#283C2D] cursor-pointer border border-[#C4D7B2] dark:border-[#2D4534] flex-shrink-0"
                     >
-                      {m.emoji}
+                      {j.goToday}
                     </button>
-                  );
-                })}
+                  )}
+                  {isFuture && <span className="text-[10px] text-slate-400 whitespace-nowrap">· {j.futureDay}</span>}
+                </div>
+                <div className="flex items-center gap-0.5 flex-shrink-0" aria-label={j.mood || "今日心情"}>
+                  {JOURNAL_MOODS.map((m) => {
+                    const active = selected?.mood === m.emoji;
+                    return (
+                      <button
+                        key={m.emoji}
+                        type="button"
+                        onClick={() => handleMoodPick(m.emoji)}
+                        title={m.label}
+                        className={`w-6 h-6 flex items-center justify-center rounded-full text-sm transition-all cursor-pointer border ${
+                          active
+                            ? "bg-[#F0F5F1] dark:bg-[#1F2C23] border-[#4D7C5D] dark:border-[#78C496] scale-110 shadow-sm"
+                            : "bg-transparent border-transparent hover:bg-[#F3ECDF]/80 dark:hover:bg-[#282A30] opacity-60 hover:opacity-100"
+                        }`}
+                      >
+                        {m.emoji}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {editorInner}
@@ -1136,7 +1149,7 @@ export function JournalView({
         </section>
 
         {/* 右：今日关联 */}
-        <aside className="w-56 flex-shrink-0 flex flex-col gap-4 border-l border-[#EFEBE4] dark:border-[#282A30] pl-3 overflow-y-auto custom-scrollbar">
+        <aside className="w-52 flex-shrink-0 flex flex-col gap-3 border-l border-[#EFEBE4] dark:border-[#282A30] pl-3 overflow-y-auto custom-scrollbar">
           <div>
             <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#4D7C5D] dark:text-[#78C496] mb-2">
               <ListChecks className="w-3.5 h-3.5" />
