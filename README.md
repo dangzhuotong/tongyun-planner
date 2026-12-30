@@ -20,7 +20,7 @@ Windows · macOS · Linux
 
 <img src="screenshots/dashboard.png" alt="橦云手帐首页：今日回顾、习惯、灵感与待办" width="960" />
 
-<sub>纸张的质感，桌面的便利。界面示意，具体以安装版本为准。</sub>
+<sub>纸张的质感，桌面的便利。截图来自已发布的 v1.2.8，使用内置示例数据。</sub>
 
 </div>
 
